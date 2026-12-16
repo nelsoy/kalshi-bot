@@ -1,0 +1,197 @@
+// Lógica pura del bot (sin DOM). Funciona en navegador y en Node para pruebas.
+(function (root) {
+  const Core = {};
+
+  Core.normCdf = function (x) {
+    // Aproximación de Abramowitz-Stegun
+    const t = 1 / (1 + 0.2316419 * Math.abs(x));
+    const d = 0.3989423 * Math.exp(-x * x / 2);
+    const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+    return x > 0 ? 1 - p : p;
+  };
+
+  Core.rsi = function (closes, n = 14) {
+    if (closes.length < n + 1) return 50;
+    let g = 0, l = 0;
+    for (let i = closes.length - n; i < closes.length; i++) {
+      const d = closes[i] - closes[i - 1];
+      if (d > 0) g += d; else l -= d;
+    }
+    if (l === 0) return 100;
+    const rs = g / l;
+    return 100 - 100 / (1 + rs);
+  };
+
+  // closes: cierres de 1 minuto, el más reciente al final
+  Core.features = function (closes) {
+    const n = closes.length;
+    const last = closes[n - 1];
+    const mom = (k) => (n > k ? (last / closes[n - 1 - k] - 1) : 0);
+    const rets = [];
+    for (let i = Math.max(1, n - 30); i < n; i++) rets.push(Math.log(closes[i] / closes[i - 1]));
+    const mean = rets.reduce((a, b) => a + b, 0) / (rets.length || 1);
+    const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / (rets.length || 1);
+    return {
+      last,
+      mom1: mom(1), mom3: mom(3), mom5: mom(5), mom10: mom(10),
+      rsi: Core.rsi(closes, 14),
+      sigmaPerMin: Math.max(Math.sqrt(variance), 1e-5),
+    };
+  };
+
+  // Probabilidad de que el precio al cierre quede por ENCIMA del strike (contrato SÍ)
+  Core.probYes = function (f, strike, minutesLeft) {
+    const m = Math.max(minutesLeft, 0.25);
+    const sd = f.sigmaPerMin * Math.sqrt(m);
+    const dist = Math.log(f.last / strike);
+    // pequeña inclinación por momentum (máx ±0.5 desviaciones) y RSI extremo (contrarian leve)
+    let tilt = 0;
+    tilt += Math.max(-0.4, Math.min(0.4, (f.mom3 / (f.sigmaPerMin * Math.sqrt(3))) * 0.15));
+    if (f.rsi > 80) tilt -= 0.1;
+    if (f.rsi < 20) tilt += 0.1;
+    const z = dist / sd + tilt;
+    const p = Core.normCdf(z);
+    const pc = Math.min(0.97, Math.max(0.03, p));
+    return { p: pc, z, confidence: Math.min(1, Math.abs(pc - 0.5) * 2) };
+  };
+
+  // Comisión aproximada de Kalshi para quien toma liquidez: 0.07 * C * P * (1-P), redondeo hacia arriba al centavo
+  Core.fee = function (price, contracts) {
+    return Math.ceil(0.07 * contracts * price * (1 - price) * 100 - 1e-9) / 100;
+  };
+
+  // Elige lado y calcula ventaja neta. yesAsk/noAsk en dólares (0-1)
+  Core.edge = function (pYes, yesAsk, noAsk) {
+    const feeY = Core.fee(yesAsk, 1), feeN = Core.fee(noAsk, 1);
+    const eYes = pYes - yesAsk - feeY;
+    const eNo = (1 - pYes) - noAsk - feeN;
+    return eYes >= eNo
+      ? { side: 'yes', price: yesAsk, p: pYes, net: eYes }
+      : { side: 'no', price: noAsk, p: 1 - pYes, net: eNo };
+  };
+
+  // Kelly fraccionado. Devuelve número de contratos.
+  Core.size = function ({ p, price, balance, kellyFraction = 0.2, maxContracts = 10, maxDollars = 5 }) {
+    const f = (p - price) / (1 - price);
+    if (!(f > 0)) return 0;
+    const dollars = Math.min(balance * f * kellyFraction, maxDollars);
+    const n = Math.floor(dollars / price);
+    return Math.max(0, Math.min(n, maxContracts));
+  };
+
+  // Fases dentro de la ventana de 15 minutos
+  Core.phase = function (elapsedMin) {
+    if (elapsedMin < 7) return { name: 'Observación', trade: false, mult: 1 };
+    if (elapsedMin < 9) return { name: 'Confirmación', trade: false, mult: 1 };
+    if (elapsedMin < 12) return { name: 'Activa', trade: true, mult: 1 };
+    if (elapsedMin < 14) return { name: 'Tardía', trade: true, mult: 1.3 };
+    return { name: 'Final', trade: false, mult: 1 };
+  };
+
+  // Decisión completa. Devuelve {action:'buy'|'skip', reason, ...}
+  Core.decide = function (ctx, cfg) {
+    const { pYes, confidence, yesAsk, noAsk, elapsedMin, secsLeft, state, balance } = ctx;
+    const ph = Core.phase(elapsedMin);
+    if (!ph.trade) return { action: 'skip', reason: 'Fase ' + ph.name + ': sin entradas' };
+    if (secsLeft <= 60) return { action: 'skip', reason: 'Menos de 60 s para cerrar' };
+    if (confidence < cfg.minConfidence) return { action: 'skip', reason: 'Confianza baja (' + (confidence * 100).toFixed(0) + '%)' };
+    if (!(yesAsk > 0 && noAsk > 0)) return { action: 'skip', reason: 'Sin precios en Kalshi' };
+    const e = Core.edge(pYes, yesAsk, noAsk);
+    const need = cfg.minEdge * ph.mult;
+    if (e.net < need) return { action: 'skip', reason: 'Ventaja ' + (e.net * 100).toFixed(1) + '% < ' + (need * 100).toFixed(1) + '%', edge: e };
+    if (e.price < cfg.minPrice) return { action: 'skip', reason: 'Precio muy bajo (' + e.price.toFixed(2) + ')', edge: e };
+    if (e.price > cfg.maxPrice) return { action: 'skip', reason: 'Precio muy alto (' + e.price.toFixed(2) + ')', edge: e };
+    // chequeos de riesgo
+    if (balance < cfg.minBalance) return { action: 'skip', reason: 'Saldo bajo el mínimo', edge: e };
+    if (state.dayPnl <= -cfg.maxDailyLoss) return { action: 'skip', reason: 'Pérdida diaria máxima alcanzada', edge: e };
+    if (state.exposure >= cfg.maxExposure) return { action: 'skip', reason: 'Exposición máxima', edge: e };
+    if (state.openPositions >= cfg.maxPositions) return { action: 'skip', reason: 'Demasiadas posiciones abiertas', edge: e };
+    if (state.tradesToday >= cfg.maxTradesPerDay) return { action: 'skip', reason: 'Límite de operaciones del día', edge: e };
+    if (state.lossStreak >= cfg.maxLossStreak) return { action: 'skip', reason: 'Racha de pérdidas', edge: e };
+    if (state.alreadyInWindow) return { action: 'skip', reason: 'Ya operaste esta ventana', edge: e };
+    const n = Core.size({ p: e.p, price: e.price, balance, kellyFraction: cfg.kelly, maxContracts: cfg.maxContracts, maxDollars: Math.min(cfg.maxPerTrade, cfg.maxExposure - state.exposure) });
+    if (n < 1) return { action: 'skip', reason: 'Tamaño calculado = 0', edge: e };
+    return { action: 'buy', side: e.side, price: e.price, contracts: n, edge: e, reason: 'Ventaja ' + (e.net * 100).toFixed(1) + '%' };
+  };
+
+  // ---------- Firma de Kalshi ----------
+  const b64 = (buf) => { let s = ''; new Uint8Array(buf).forEach((c) => (s += String.fromCharCode(c))); return (typeof btoa !== 'undefined' ? btoa(s) : Buffer.from(s, 'binary').toString('base64')); };
+  const unb64 = (s) => { const bin = typeof atob !== 'undefined' ? atob(s) : Buffer.from(s, 'base64').toString('binary'); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
+
+  function derLen(n) {
+    if (n < 128) return [n];
+    const b = []; while (n > 0) { b.unshift(n & 255); n >>= 8; }
+    return [0x80 | b.length, ...b];
+  }
+  // Envuelve una llave RSA PKCS#1 en PKCS#8 (WebCrypto solo importa PKCS#8)
+  Core.pkcs1ToPkcs8 = function (pkcs1) {
+    const algId = [0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00];
+    const oct = [0x04, ...derLen(pkcs1.length)];
+    const inner = [0x02, 0x01, 0x00, ...algId, ...oct];
+    const total = inner.length + pkcs1.length;
+    const out = new Uint8Array(1 + derLen(total).length + total);
+    let o = 0; out[o++] = 0x30; derLen(total).forEach((x) => (out[o++] = x));
+    inner.forEach((x) => (out[o++] = x)); out.set(pkcs1, o);
+    return out;
+  };
+
+  Core.importKey = async function (pem, subtle) {
+    subtle = subtle || (root.crypto && root.crypto.subtle);
+    const isPkcs1 = /BEGIN RSA PRIVATE KEY/.test(pem);
+    const body = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+    let der = unb64(body);
+    if (isPkcs1) der = Core.pkcs1ToPkcs8(der);
+    try {
+      const key = await subtle.importKey('pkcs8', der, { name: 'RSA-PSS', hash: 'SHA-256' }, false, ['sign']);
+      return { key, type: 'rsa' };
+    } catch (e1) {
+      try {
+        const key = await subtle.importKey('pkcs8', der, { name: 'Ed25519' }, false, ['sign']);
+        return { key, type: 'ed25519' };
+      } catch (e2) {
+        throw new Error('No pude leer la llave privada (RSA o Ed25519 en formato PEM).');
+      }
+    }
+  };
+
+  // path SIN query. Devuelve headers de Kalshi.
+  Core.signHeaders = async function (k, keyId, method, path, subtle, nowMs) {
+    subtle = subtle || (root.crypto && root.crypto.subtle);
+    const ts = String(nowMs || Date.now());
+    const msg = new TextEncoder().encode(ts + method.toUpperCase() + path.split('?')[0]);
+    const sig = k.type === 'rsa'
+      ? await subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, k.key, msg)
+      : await subtle.sign({ name: 'Ed25519' }, k.key, msg);
+    return { 'KALSHI-ACCESS-KEY': keyId, 'KALSHI-ACCESS-TIMESTAMP': ts, 'KALSHI-ACCESS-SIGNATURE': b64(sig) };
+  };
+
+  Core.ASSETS = [
+    { sym: 'BTC', name: 'Bitcoin', series: 'KXBTC15M', cb: 'BTC-USD' },
+    { sym: 'ETH', name: 'Ethereum', series: 'KXETH15M', cb: 'ETH-USD' },
+    { sym: 'SOL', name: 'Solana', series: 'KXSOL15M', cb: 'SOL-USD' },
+    { sym: 'XRP', name: 'XRP', series: 'KXXRP15M', cb: 'XRP-USD' },
+    { sym: 'DOGE', name: 'Dogecoin', series: 'KXDOGE15M', cb: 'DOGE-USD' },
+    { sym: 'BNB', name: 'BNB', series: 'KXBNB15M', cb: 'BNB-USD' },
+    { sym: 'HYPE', name: 'Hyperliquid', series: 'KXHYPE15M', cb: 'HYPE-USD' },
+    { sym: 'ZEC', name: 'Zcash', series: 'KXZEC15M', cb: 'ZEC-USD' },
+    { sym: 'NEAR', name: 'NEAR', series: 'KXNEAR15M', cb: 'NEAR-USD' },
+  ];
+
+  // Stop-loss opcional: sale si el bid de tu lado cae pct% bajo tu precio de entrada
+  Core.stopHit = function (entry, bid, pct) {
+    if (!(pct > 0) || !(bid >= 0)) return false;
+    return bid <= entry * (1 - pct / 100) + 1e-9;
+  };
+  // P&L con comisión de entrada y de salida
+  Core.pnlExit = function (entry, exit, n) {
+    return (exit - entry) * n - Core.fee(entry, n) - Core.fee(exit, n);
+  };
+
+  Core.defaults = {
+    minEdge: 0.05, minConfidence: 0.3, minPrice: 0.25, maxPrice: 0.60,
+    kelly: 0.2, maxContracts: 10, maxPerTrade: 5, maxExposure: 20,
+    maxDailyLoss: 10, maxPositions: 3, stopLossOn: false, stopLossPct: 30, maxTradesPerDay: 20, maxLossStreak: 4, minBalance: 5,
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = Core; else root.Core = Core;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
