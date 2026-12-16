@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="es"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Kalshi Bot 15m</title>
+<link rel="manifest" href="manifest.json"><link rel="icon" href="icon.svg"><meta name="theme-color" content="#0f1417">
+<style>
+:root{--bg:#0f1417;--card:#182024;--line:#27333a;--fg:#e8eef0;--mut:#8a9ba3;--ok:#3ddc97;--bad:#ff6b6b;--warn:#ffc857;--acc:#5ab0ff;color-scheme:dark}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+body{padding:max(12px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) 90px max(14px,env(safe-area-inset-left))}
+h1{font-size:18px;margin:4px 0 10px;display:flex;justify-content:space-between;align-items:center}
+.pill{font-size:12px;padding:3px 9px;border-radius:99px;border:1px solid var(--line);color:var(--mut)}
+.pill.sim{color:var(--acc);border-color:var(--acc)}.pill.demo{color:var(--warn);border-color:var(--warn)}.pill.real{color:#fff;background:var(--bad);border-color:var(--bad)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0}
+.row{display:flex;justify-content:space-between;gap:10px;padding:4px 0;min-width:0}.row span:first-child{color:var(--mut)}
+.big{font-size:26px;font-weight:700;font-variant-numeric:tabular-nums}
+.tabs{display:flex;gap:6px;margin:6px 0}.tabs button{flex:1}
+button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:11px;font:inherit}
+button.on{border-color:var(--acc);color:var(--acc)}button.go{background:var(--ok);color:#06241a;border:0;font-weight:700}button.stop{background:var(--bad);color:#2b0a0a;border:0;font-weight:700}
+input,select{width:100%;background:#0c1114;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit}
+textarea{width:100%;min-height:90px;background:#0c1114;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:10px;font:12px ui-monospace,monospace}
+label{display:block;margin:8px 0 3px;color:var(--mut);font-size:13px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.log{font:12px ui-monospace,monospace;max-height:230px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}.mut{color:var(--mut)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:99px;padding:6px 10px;background:var(--card)}.chip.on{border-color:var(--acc);color:var(--acc)}.chip input{width:auto;margin:0}.chip span{cursor:pointer}
+.note{font-size:12px;color:var(--mut)} [hidden]{display:none!important}
+</style></head><body>
+<h1><span>Kalshi Bot 15m</span><span id="modeTag" class="pill sim">SIMULADO</span></h1>
+<div class="card" style="margin-top:0">
+ <div class="grid">
+  <div><label for="modeTop">Cuenta</label><select id="modeTop"><option value="sim">Simulado</option><option value="demo">Demo Kalshi</option><option value="real">Dinero REAL</option></select></div>
+  <div><label for="edgeTop">Ventaja mínima</label><select id="edgeTop"><option value="1">1%</option><option value="2">2%</option><option value="3">3%</option><option value="4">4%</option><option value="5">5%</option><option value="6">6%</option><option value="8">8%</option><option value="10">10%</option></select></div>
+ </div>
+ <div id="realBox" hidden><label for="realOk">Dinero real: escribe REAL para confirmar</label><div class="grid"><input id="realOk" autocomplete="off"><button id="realBtn" class="stop">Activar real</button></div></div>
+</div>
+<div class="tabs"><button id="t1" class="on">Panel</button><button id="t2">Ajustes</button></div>
+
+<section id="p1">
+ <div class="chips" id="chips"></div>
+ <div class="note" style="margin:4px 0">Toca un activo para verlo. La casilla ☑ indica que el bot puede operarlo.</div>
+ <div class="card">
+  <div class="big" id="spot">—</div>
+  <div class="row"><span>Mercado Kalshi</span><span id="tk">—</span></div>
+  <div class="row"><span>Strike</span><span id="strike">—</span></div>
+  <div class="row"><span>Tiempo restante</span><span id="left">—</span></div>
+  <div class="row"><span>Fase</span><span id="phase">—</span></div>
+ </div>
+ <div class="card">
+  <div class="row"><span>Prob. SÍ (modelo)</span><span id="pm">—</span></div>
+  <div class="row"><span>SÍ / NO (ask Kalshi)</span><span id="ask">—</span></div>
+  <div class="row"><span>Ventaja neta</span><span id="edge">—</span></div>
+  <div class="row"><span>Decisión</span><span id="dec">—</span></div>
+ </div>
+ <div class="card">
+  <div class="row"><span>Saldo</span><span id="bal">—</span></div>
+  <div class="row"><span>P&amp;L hoy</span><span id="pnl">—</span></div>
+  <div class="row"><span>Posiciones abiertas</span><span id="pos">—</span></div>
+  <div class="row"><span>Operaciones hoy</span><span id="nt">0</span></div>
+ </div>
+ <div class="grid"><button class="go" id="start">Iniciar bot</button><button class="stop" id="kill">Parar todo</button></div>
+ <div class="card"><div class="log" id="log"></div></div>
+</section>
+
+<section id="p2" hidden>
+ <div class="card">
+  <label for="keyId">Key ID de Kalshi</label><input id="keyId" autocomplete="off">
+  <label for="pem">Llave privada (PEM)</label><textarea id="pem" spellcheck="false" placeholder="-----BEGIN RSA PRIVATE KEY-----"></textarea>
+  <div class="note">La llave se guarda solo en este celular y se usa para firmar. No uses una llave con permiso de retiros. Las llaves de demo y de real son distintas.</div>
+  <label for="proxy">Proxy para Kalshi (opcional)</label><input id="proxy" placeholder="https://mi-proxy.workers.dev">
+  <div class="note">Si el navegador bloquea las llamadas a Kalshi (CORS), pon aquí la dirección de tu proxy.</div>
+ </div>
+ <div class="card"><b>Límites de riesgo</b>
+  <div class="grid">
+   <div><label for="c_stopLossOn">Stop-loss</label><select id="c_stopLossOn"><option value="0">Apagado</option><option value="1">Encendido</option></select></div>
+   <div><label for="c_stopLossPct">Stop-loss (% de caída)</label><input id="c_stopLossPct" type="number" step="5"></div>
+   <div><label for="c_maxPerTrade">Máx. $ por operación</label><input id="c_maxPerTrade" type="number" step="1"></div>
+   <div><label for="c_maxExposure">Exposición máx. $</label><input id="c_maxExposure" type="number" step="1"></div>
+   <div><label for="c_maxDailyLoss">Pérdida diaria máx. $</label><input id="c_maxDailyLoss" type="number" step="1"></div>
+   <div><label for="c_maxContracts">Máx. contratos</label><input id="c_maxContracts" type="number" step="1"></div>
+   <div><label for="c_maxTradesPerDay">Máx. operaciones/día</label><input id="c_maxTradesPerDay" type="number" step="1"></div>
+  </div>
+ </div>
+ <button class="go" id="save" style="width:100%">Guardar ajustes</button>
+ <p class="note">Mantén la app abierta y la pantalla encendida: el celular pausa las páginas en segundo plano. La app pide a Android que no apague la pantalla mientras el bot está iniciado.</p>
+ <p class="note">Esta app es una herramienta educativa. No garantiza ganancias. Cada ventana de 15 minutos es una apuesta que puede perderse completa.</p>
+</section>
+
+<script src="core.js"></script><script src="app.js"></script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{})</script>
+</body></html>
