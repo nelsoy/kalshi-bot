@@ -68,6 +68,8 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
 .htab{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}.htab th{text-align:left;color:var(--mut);font-weight:500;padding:4px 3px;border-bottom:1px solid var(--line)}
 .htab td{padding:5px 3px;border-bottom:1px solid var(--line);vertical-align:top}.htab td:nth-child(3),.htab td:nth-child(4),.htab th:nth-child(3),.htab th:nth-child(4){text-align:right;white-space:nowrap}
 .r-win td:last-child{color:var(--warn);font-weight:700}.r-loss td:last-child{color:var(--bad);font-weight:700}.r-open td{color:var(--acc)}.r-open td:last-child{font-weight:700}
+.grid.g3{grid-template-columns:1fr 1fr 1fr}
+#cloudBox b.ok{color:var(--ok)}#cloudBox b.bad{color:var(--bad)}#cloudBox b.warn{color:var(--warn)}
 </style></head><body>
 <h1><span>Kalshi Bot 15m</span><span id="modeTag" class="pill sim">SIMULADO</span></h1>
 <div class="sum" aria-label="Resumen de hoy">
@@ -90,6 +92,13 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
  <div id="status" class="status pause" role="status" aria-live="polite"><b><span class="dot"></span><span id="stTxt">PAUSADO</span></b><small id="stSub">Solo observo, no opero</small></div>
  <div id="evt" class="evt" role="alert" hidden></div>
  <div class="grid"><button class="go" id="start">Iniciar bot</button><button class="stop" id="kill">Parar todo</button></div>
+ <div class="card" id="cloudBox" hidden>
+  <b id="cloudSt">☁️ Nube: cargando…</b>
+  <div class="note" id="cloudNums"></div>
+  <div class="grid" style="margin-top:6px"><div><label for="cloudMode">Cuenta de la nube</label><select id="cloudMode"><option value="sim">Simulado</option><option value="demo">Demo Kalshi</option><option value="real">Dinero REAL</option></select></div><div style="display:flex;align-items:flex-end"><button id="cloudRun" class="go" style="width:100%">Encender nube</button></div></div>
+  <div class="grid" style="margin-top:6px"><button id="cloudSync">Enviar mis ajustes</button><button id="cloudNow">Revisar ahora</button></div>
+  <pre id="cloudLog" class="log" style="white-space:pre-wrap;margin:6px 0 0;max-height:110px"></pre>
+ </div>
  <div class="card"><div class="row"><span>Ventana (<span id="wsym">BTC</span>)</span><span id="wleft">—</span></div>
   <div class="wbar"><i style="width:47%;background:#3a4a52"></i><i style="width:13%;background:#556a74"></i><i style="width:20%;background:var(--ok)"></i><i style="width:13%;background:var(--warn)"></i><i style="width:7%;background:#3a4a52"></i><span class="wmark" id="wmark" style="left:0"></span></div>
   <div class="row"><span>Puede entrar en</span><b id="wenter">—</b></div></div>
@@ -113,7 +122,8 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
 
 <section id="p3" hidden>
  <div class="card">
-  <div class="grid">
+  <div class="grid g3">
+   <div><label for="h_src">Origen</label><select id="h_src"><option value="cel">Este celular</option><option value="nube">Bot en la nube</option></select></div>
    <div><label for="h_per">Periodo</label><select id="h_per"><option value="hoy">Hoy</option><option value="7d">Últimos 7 días</option><option value="todo">Todo</option></select></div>
    <div><label for="h_mode">Cuenta</label><select id="h_mode"><option value="sim">Simulado</option><option value="demo">Demo Kalshi</option><option value="real">Dinero REAL</option><option value="todas">Todas</option></select></div>
   </div>
@@ -193,6 +203,27 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
   <div class="grid"><div><label for="s_sound">Sonido</label><select id="s_sound"><option value="1">Encendido</option><option value="0">Apagado</option></select></div><div><label for="s_vib">Vibración</label><select id="s_vib"><option value="1">Encendida</option><option value="0">Apagada</option></select></div></div>
   <label for="proxy">Proxy para Kalshi (opcional)</label><input id="proxy" placeholder="https://mi-proxy.workers.dev">
   <div class="note">Si el navegador bloquea las llamadas a Kalshi, pon aquí la dirección de tu Worker de Cloudflare.</div>
+ </div>
+ <div class="card"><b>☁️ Bot en la nube (24/7)</b>
+  <div class="note">Con esto el bot sigue trabajando aunque el celular esté apagado. Primero crea el Worker en Cloudflare (instrucciones abajo).</div>
+  <label for="cloudUrl">Dirección del Worker</label><input id="cloudUrl" placeholder="https://kalshi-bot-nube.TU-USUARIO.workers.dev" autocomplete="off" spellcheck="false">
+  <label for="cloudTok">Clave de control (CONTROL_TOKEN)</label><input id="cloudTok" type="password" autocomplete="off" placeholder="la misma que pusiste en Cloudflare">
+  <button id="cloudTest" class="go" style="width:100%;margin-top:6px">Guardar y probar nube</button>
+  <div id="cloudTestSt" class="note" role="status" aria-live="polite"></div>
+  <details class="howto"><summary>¿Cómo creo el bot en la nube? (instrucciones)</summary>
+   <ol>
+    <li>En GitHub, abre el archivo <b>worker-bot.js</b> de tu repositorio kalshi-bot y copia todo su contenido.</li>
+    <li>En <b>dash.cloudflare.com</b> → <b>Workers y Pages</b> → <b>Crear</b> → <b>Crear Worker</b>. Ponle de nombre <b>kalshi-bot-nube</b> y toca <b>Implementar</b>.</li>
+    <li>Toca <b>Editar código</b>, borra lo que hay, pega <b>worker-bot.js</b> y toca <b>Implementar</b>.</li>
+    <li>En Cloudflare → <b>Almacenamiento y bases de datos</b> → <b>KV</b> → <b>Crear</b> un espacio llamado <b>kalshi-bot-estado</b>.</li>
+    <li>En tu Worker → <b>Configuración</b> → <b>Enlaces</b> → <b>Agregar</b> → <b>Espacio de nombres KV</b>: nombre de variable <b>BOT</b>, y elige <b>kalshi-bot-estado</b>.</li>
+    <li>En <b>Configuración</b> → <b>Variables y secretos</b>, agrega como <b>Secreto</b>: <b>CONTROL_TOKEN</b> (inventa una clave larga). Para Demo: <b>KALSHI_KEY_ID_DEMO</b> y <b>KALSHI_PRIVATE_KEY_DEMO</b> (pega el texto completo del archivo .key). Para Real: <b>KALSHI_KEY_ID_REAL</b> y <b>KALSHI_PRIVATE_KEY_REAL</b>, y la variable <b>ALLOW_REAL</b> con el valor <b>si</b>.</li>
+    <li>En <b>Configuración</b> → <b>Desencadenadores</b> (Triggers) → <b>Cron</b> → agregar <b>* * * * *</b> (cada minuto).</li>
+    <li>Copia la dirección del Worker (termina en <b>.workers.dev</b>), pégala arriba junto con tu CONTROL_TOKEN y toca <b>Guardar y probar nube</b>.</li>
+    <li>En <b>Panel</b> aparece la tarjeta <b>☁️ Nube</b>: elige la cuenta y toca <b>Encender nube</b>.</li>
+   </ol>
+   <p class="note">La nube revisa cada minuto (el celular cada 6 s). Sin ALLOW_REAL=si, la nube nunca usa dinero real. No uses el bot del celular y el de la nube a la vez en la misma cuenta.</p>
+  </details>
  </div>
  <div class="card"><b>🩺 Diagnóstico de conexión</b>
   <div class="note">Si sale "Failed to fetch", toca aquí: prueba cada fuente de precios y Kalshi desde este celular.</div>
