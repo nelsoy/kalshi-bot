@@ -60,6 +60,10 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
 .sum{position:sticky;top:0;z-index:5;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:0 0 6px;box-shadow:0 4px 10px rgba(0,0,0,.4)}
 .sum b{font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap}.sumx{grid-column:1/-1;margin:2px 0 0;font-size:11px;color:var(--mut)}.sumx b{font-size:11px;color:var(--fg)}
 @media (max-width:360px){.sum b{font-size:13px}}
+.kbox{border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin:6px 0}.kbox summary,.howto summary{cursor:pointer;padding:4px 0}
+.howto{margin:6px 0;font-size:13px}.howto ol{padding-left:18px;margin:6px 0}.howto li{margin:4px 0}
+.filebtn{display:block;text-align:center;border:1px dashed var(--acc);color:var(--acc);border-radius:8px;padding:9px;margin-top:6px;cursor:pointer;font-size:13px}
+.note.ok{color:var(--ok)}.note.bad{color:var(--bad)}
 </style></head><body>
 <h1><span>Kalshi Bot 15m</span><span id="modeTag" class="pill sim">SIMULADO</span></h1>
 <div class="sum" aria-label="Resumen de hoy">
@@ -104,28 +108,69 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
 </section>
 
 <section id="p2" hidden>
- <div class="card">
-  <label for="keyId">Key ID de Kalshi</label><input id="keyId" autocomplete="off">
-  <label for="pem">Llave privada (PEM)</label><textarea id="pem" spellcheck="false" placeholder="-----BEGIN RSA PRIVATE KEY-----"></textarea>
-  <div class="note">La llave se guarda solo en este celular y se usa para firmar. No uses una llave con permiso de retiros. Las llaves de demo y de real son distintas.</div>
-  <div class="grid"><div><label for="s_sound">Sonido</label><select id="s_sound"><option value="1">Encendido</option><option value="0">Apagado</option></select></div><div><label for="s_vib">Vibración</label><select id="s_vib"><option value="1">Encendida</option><option value="0">Apagada</option></select></div></div>
-  <label for="proxy">Proxy para Kalshi (opcional)</label><input id="proxy" placeholder="https://mi-proxy.workers.dev">
-  <div class="note">Si el navegador bloquea las llamadas a Kalshi (CORS), pon aquí la dirección de tu proxy.</div>
+ <div class="card"><b>🔑 Conectar con Kalshi</b>
+  <details id="howto" class="howto"><summary>¿Cómo conecto mi cuenta? (instrucciones)</summary>
+   <ol>
+    <li><b>Empieza con Demo.</b> Crea una cuenta gratis en <b>demo.kalshi.co</b>. Usa dinero de mentira y es igual a la real.</li>
+    <li>Entra a tu cuenta (Demo o Real), abre tu <b>perfil / configuración</b> y busca la sección <b>API Keys</b>.</li>
+    <li>Toca <b>Create key</b> (crear llave). Kalshi te muestra un <b>Key ID</b> y descarga un archivo <b>.key</b> con la llave privada. <b>Solo te lo da una vez</b>: guárdalo.</li>
+    <li>Abajo, en la llave que corresponda (Demo o Real), pega el <b>Key ID</b> y toca <b>📂 Cargar el archivo .key</b> para elegir el archivo (o pega su texto completo, con las líneas BEGIN y END).</li>
+    <li>Toca <b>Guardar y probar conexión</b>. Si sale ✅ con tu saldo, ya está conectada.</li>
+    <li>Arriba, en <b>Cuenta</b>, elige <b>Demo Kalshi</b> (o <b>Dinero REAL</b>, que pide escribir REAL) y toca <b>Iniciar bot</b>.</li>
+   </ol>
+   <p class="note">⚠️ La llave de Demo no sirve en Real y la de Real no sirve en Demo. La llave se guarda solo en este celular; nunca la pegues en un chat ni la compartas. Si alguien la obtiene, puede operar con tu cuenta: bórrala en Kalshi y crea otra.</p>
+   <p class="note">Si la prueba dice que el navegador no llegó a Kalshi, pon en <b>Proxy</b> (más abajo) la dirección de tu Worker de Cloudflare.</p>
+  </details>
+  <details class="kbox" open><summary><b>Llave DEMO</b> <span class="mut">(demo.kalshi.co)</span></summary>
+   <label for="kid_demo">Key ID (DEMO)</label><input id="kid_demo" autocomplete="off" spellcheck="false" placeholder="ej. a1b2c3d4-…">
+   <label for="pem_demo">Llave privada (DEMO)</label><textarea id="pem_demo" spellcheck="false" autocomplete="off" placeholder="-----BEGIN RSA PRIVATE KEY-----&#10;…&#10;-----END RSA PRIVATE KEY-----"></textarea>
+   <label for="file_demo" class="filebtn">📂 Cargar el archivo .key descargado</label><input id="file_demo" type="file" accept=".key,.pem,.txt,text/plain" hidden>
+   <button id="test_demo" class="go" style="width:100%;margin-top:6px">Guardar y probar conexión DEMO</button>
+   <div id="st_demo" class="note" role="status" aria-live="polite">Sin llave.</div>
+  </details>
+  <details class="kbox"><summary><b>Llave REAL</b> <span class="mut">(kalshi.com · dinero real)</span></summary>
+   <label for="kid_real">Key ID (REAL)</label><input id="kid_real" autocomplete="off" spellcheck="false" placeholder="ej. a1b2c3d4-…">
+   <label for="pem_real">Llave privada (REAL)</label><textarea id="pem_real" spellcheck="false" autocomplete="off" placeholder="-----BEGIN RSA PRIVATE KEY-----&#10;…&#10;-----END RSA PRIVATE KEY-----"></textarea>
+   <label for="file_real" class="filebtn">📂 Cargar el archivo .key descargado</label><input id="file_real" type="file" accept=".key,.pem,.txt,text/plain" hidden>
+   <button id="test_real" class="go" style="width:100%;margin-top:6px">Guardar y probar conexión REAL</button>
+   <div id="st_real" class="note" role="status" aria-live="polite">Sin llave.</div>
+  </details>
  </div>
- <div class="card"><b>Límites de riesgo</b>
+
+ <div class="card"><b>⚙️ Estrategia</b>
   <div class="grid">
-   <div><label for="c_stopLossOn">Stop-loss</label><select id="c_stopLossOn"><option value="0">Apagado</option><option value="1">Encendido</option></select></div>
-   <div><label for="c_stopLossPct">Stop-loss (% de caída)</label><input id="c_stopLossPct" type="number" step="5"></div>
-   <div><label for="c_maxPerTrade">Máx. $ por operación</label><input id="c_maxPerTrade" type="number" step="1"></div>
-   <div><label for="c_maxExposure">Exposición máx. $</label><input id="c_maxExposure" type="number" step="1"></div>
-   <div><label for="c_maxDailyLoss">Pérdida diaria máx. $</label><input id="c_maxDailyLoss" type="number" step="1"></div>
-   <div><label for="c_maxContracts">Máx. contratos</label><input id="c_maxContracts" type="number" step="1"></div>
-   <div><label for="c_maxTradesPerDay">Máx. operaciones/día</label><input id="c_maxTradesPerDay" type="number" step="1"></div>
+   <div><label for="c_minEdge">Ventaja mínima %</label><input id="c_minEdge" type="number" step="0.5" min="0"></div>
+   <div><label for="c_minConfidence">Confianza mínima %</label><input id="c_minConfidence" type="number" step="5" min="0" max="100"></div>
+   <div><label for="c_maxPerWindow">Compras por ventana de 15 min</label><input id="c_maxPerWindow" type="number" step="1" min="1"></div>
+   <div><label for="c_cooldownSec">Espera entre compras (s)</label><input id="c_cooldownSec" type="number" step="15" min="0"></div>
+   <div><label for="c_minPrice">Precio mínimo ($)</label><input id="c_minPrice" type="number" step="0.01" min="0.01" max="0.99"></div>
+   <div><label for="c_maxPrice">Precio máximo ($)</label><input id="c_maxPrice" type="number" step="0.01" min="0.01" max="0.99"></div>
+   <div><label for="c_kelly">Tamaño (fracción Kelly)</label><input id="c_kelly" type="number" step="0.05" min="0" max="1"></div>
+   <div><label for="c_maxContracts">Máx. contratos por compra</label><input id="c_maxContracts" type="number" step="1" min="1"></div>
   </div>
  </div>
- <button class="go" id="save" style="width:100%">Guardar ajustes</button>
- <p class="note">Mantén la app abierta y la pantalla encendida: el celular pausa las páginas en segundo plano. La app pide a Android que no apague la pantalla mientras el bot está iniciado.</p>
- <p class="note">Esta app es una herramienta educativa. No garantiza ganancias. Cada ventana de 15 minutos es una apuesta que puede perderse completa.</p>
+ <div class="card"><b>🛡️ Límites de riesgo</b>
+  <div class="grid">
+   <div><label for="c_maxPerTrade">Máx. $ por operación</label><input id="c_maxPerTrade" type="number" step="1"></div>
+   <div><label for="c_maxExposure">Exposición máx. $ (tope 100)</label><input id="c_maxExposure" type="number" step="1"></div>
+   <div><label for="c_maxDailyLoss">Pérdida diaria máx. $</label><input id="c_maxDailyLoss" type="number" step="1"></div>
+   <div><label for="c_maxTradesPerDay">Máx. operaciones/día</label><input id="c_maxTradesPerDay" type="number" step="1"></div>
+   <div><label for="c_maxPositions">Máx. posiciones abiertas</label><input id="c_maxPositions" type="number" step="1" min="1"></div>
+   <div><label for="c_maxLossStreak">Parar tras pérdidas seguidas</label><input id="c_maxLossStreak" type="number" step="1" min="1"></div>
+   <div><label for="c_minBalance">Saldo mínimo $</label><input id="c_minBalance" type="number" step="1" min="0"></div>
+   <div><label for="c_stopLossOn">Stop-loss</label><select id="c_stopLossOn"><option value="0">Apagado</option><option value="1">Encendido</option></select></div>
+   <div><label for="c_stopLossPct">Stop-loss (% de caída)</label><input id="c_stopLossPct" type="number" step="5"></div>
+  </div>
+ </div>
+ <div class="card"><b>🔔 Otros</b>
+  <div class="grid"><div><label for="s_sound">Sonido</label><select id="s_sound"><option value="1">Encendido</option><option value="0">Apagado</option></select></div><div><label for="s_vib">Vibración</label><select id="s_vib"><option value="1">Encendida</option><option value="0">Apagada</option></select></div></div>
+  <label for="proxy">Proxy para Kalshi (opcional)</label><input id="proxy" placeholder="https://mi-proxy.workers.dev">
+  <div class="note">Si el navegador bloquea las llamadas a Kalshi, pon aquí la dirección de tu Worker de Cloudflare.</div>
+ </div>
+ <div class="grid"><button class="go" id="save">Guardar ajustes</button><button id="c_reset">Valores de fábrica</button></div>
+ <p class="note">Más compras por ventana = más riesgo: cada compra puede perderse completa. Los límites de riesgo siguen aplicando a todas.</p>
+ <p class="note">Mantén la app abierta y la pantalla encendida: el celular pausa las páginas en segundo plano.</p>
+ <p class="note">Esta app es una herramienta educativa. No garantiza ganancias.</p>
 </section>
 
 <script src="core.js"></script><script src="app.js"></script>
