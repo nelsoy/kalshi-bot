@@ -6,6 +6,11 @@
 
   let S = Object.assign({ mode: 'sim', keyId: '', pem: '', proxy: '', assets: { BTC: true, ETH: true }, sound: true, vib: true, cfg: {} }, store.get('kbot.settings', {}));
   S.cfg = Object.assign({}, Core.defaults, S.cfg);
+  // Llaves separadas para Demo y Real (las de versiones anteriores se copian a las dos)
+  if (!S.keys) S.keys = { demo: { id: S.keyId || '', pem: S.pem || '' }, real: { id: S.keyId || '', pem: S.pem || '' } };
+  delete S.keyId; delete S.pem;
+  const keyOf = (env) => S.keys[env] || { id: '', pem: '' };
+  const hasKey = (env) => !!(keyOf(env).id && keyOf(env).pem);
   if (S.mode === 'real') S.mode = 'sim'; // el modo real siempre se confirma de nuevo al abrir la app
   let D = store.get('kbot.data', { simBalance: 100, positions: [], day: '', dayPnl: {}, tradesToday: 0, lossStreak: 0, windows: {} });
   if (typeof D.dayPnl !== 'object') D.dayPnl = {};
@@ -20,7 +25,7 @@
   }
   const flashOf = (sym) => { const e = D.flash && D.flash[fkey(sym)]; return e && Date.now() - e.at < FLASH_MS ? e : null; };
   const hace = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min'; };
-  let view = 'BTC', running = false, busy = false, keyObj = null, lastErr = {}, wake = null, view_ = {};
+  let view = 'BTC', running = false, busy = false, keyObj = {}, lastErr = {}, wake = null, view_ = {};
   const today = () => new Date().toISOString().slice(0, 10);
   const save = () => store.set('kbot.data', D);
   const pnlToday = () => D.dayPnl[S.mode] || 0;
@@ -54,12 +59,13 @@
   // ---------- Kalshi ----------
   const envOf = () => (S.mode === 'real' ? 'real' : 'demo');
   const urlOf = (env, path) => (S.proxy ? S.proxy.replace(/\/$/, '') : BASE[env]) + path;
-  async function kreq(method, path, body, signed) {
-    const env = envOf(), headers = { 'Content-Type': 'application/json' };
+  async function kreq(method, path, body, signed, envOver) {
+    const env = envOver || envOf(), headers = { 'Content-Type': 'application/json' };
     if (S.proxy) headers['x-kalshi-env'] = env;
     if (signed) {
-      if (!keyObj) { if (!S.pem || !S.keyId) throw new Error('Falta Key ID o llave privada'); keyObj = await Core.importKey(S.pem); }
-      Object.assign(headers, await Core.signHeaders(keyObj, S.keyId, method, path));
+      const k = keyOf(env);
+      if (!keyObj[env]) { if (!k.pem || !k.id) throw new Error('Falta Key ID o llave privada de ' + env.toUpperCase()); keyObj[env] = await Core.importKey(k.pem); }
+      Object.assign(headers, await Core.signHeaders(keyObj[env], k.id, method, path));
     }
     const r = await fetch(urlOf(env, path), { method, headers, body: body ? JSON.stringify(body) : undefined });
     const txt = await r.text();
@@ -130,11 +136,20 @@
       } catch (e) { note('manage', e.message); }
     }
     D.positions = D.positions.filter((p) => !p.done || Date.now() - p.closeMs < 3600e3);
-    Object.keys(D.windows).forEach((k) => { if (D.windows[k] < Date.now() - 86400e3) delete D.windows[k]; });
+    Object.keys(D.windows).forEach((k) => { const w = D.windows[k]; if ((typeof w === 'number' ? w : w.last) < Date.now() - 86400e3) delete D.windows[k]; });
   }
   const note = (k, msg) => { if (lastErr[k] !== msg) log('Error ' + k + ': ' + msg, 'bad'); lastErr[k] = msg; };
 
   // ---------- Ciclo principal ----------
+  // Varias compras por ventana: máximo cfg.maxPerWindow, con una espera de cfg.cooldownSec entre compras
+  const winOf = (tk) => { const w = D.windows[tk]; return typeof w === 'number' ? { n: 1, last: w } : (w || { n: 0, last: 0 }); };
+  function winBlock(tk) {
+    const w = winOf(tk), max = Math.max(1, Number(S.cfg.maxPerWindow) || 1), cd = Math.max(0, Number(S.cfg.cooldownSec) || 0);
+    if (w.n >= max) return 'Ya hizo ' + w.n + ' compra(s) en esta ventana (máx. ' + max + ')';
+    const wait = Math.ceil((w.last + cd * 1000 - Date.now()) / 1000);
+    if (w.n > 0 && wait > 0) return 'Espera ' + wait + ' s antes de otra compra en esta ventana';
+    return '';
+  }
   async function evalAsset(a, balance) {
     const { closes } = await getCloses(a);
     const f = Core.features(closes);
@@ -148,7 +163,7 @@
     if (isNaN(strike)) { out.dec = 'Sin strike: no opero'; return out; }
     const pr = Core.probYes(f, strike, minLeft); out.pm = pr.p;
     const open = D.positions.filter((p) => !p.done && p.mode === S.mode);
-    const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: D.tradesToday, lossStreak: D.lossStreak, alreadyInWindow: !!D.windows[m.ticker] };
+    const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: D.tradesToday, lossStreak: D.lossStreak, windowBlock: winBlock(m.ticker) };
     const d = Core.decide({ pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft, state, balance }, S.cfg);
     const e = d.edge || Core.edge(pr.p, yesAsk, noAsk); out.edge = e;
     out.dec = d.action === 'buy' ? 'COMPRAR ' + d.side.toUpperCase() + ' x' + d.contracts : d.reason;
@@ -169,7 +184,7 @@
     } finally { busy = false; }
   }
   async function place(a, m, d, strike, closeMs) {
-    D.windows[m.ticker] = Date.now();
+    const w0 = winOf(m.ticker); D.windows[m.ticker] = { n: w0.n + 1, last: Date.now() };
     const pos = { sym: a.sym, ticker: m.ticker, side: d.side, price: d.price, n: d.contracts, strike, closeMs, mode: S.mode, done: false };
     try {
       if (S.mode !== 'sim') {
@@ -241,19 +256,21 @@
     const el = $('cards'); el.textContent = '';
     ASSETS.filter((a) => S.assets[a.sym]).forEach((a) => {
       const v = view_[a.sym] || {}, c = document.createElement('div'); c.className = 'card acard';
-      const pos = D.positions.find((p) => !p.done && p.mode === S.mode && p.sym === a.sym);
+      const poss = D.positions.filter((p) => !p.done && p.mode === S.mode && p.sym === a.sym), pos = poss[0];
       let tag = 't3', tt = 'SIN DATOS', line = v.err || 'Cargando…';
       if (v.err) { tag = 't4'; tt = 'ERROR'; }
       else if (pos) {
-        tag = 't2'; tt = 'COMPRÓ ' + pos.side.toUpperCase() + ' ×' + pos.n;
-        const bid = v.tk === pos.ticker ? (pos.side === 'yes' ? v.yesBid : v.noBid) : null;
-        line = 'a $' + pos.price.toFixed(2) + (bid ? ' · ahora ' + ((bid - pos.price) * pos.n >= 0 ? '+' : '-') + '$' + Math.abs((bid - pos.price) * pos.n).toFixed(2) : '');
+        const nTot = poss.reduce((s, p) => s + p.n, 0);
+        tag = 't2'; tt = 'COMPRÓ ×' + nTot + (poss.length > 1 ? ' (' + poss.length + ')' : '');
+        let pl = 0, known = false;
+        poss.forEach((p) => { const bid = v.tk === p.ticker ? (p.side === 'yes' ? v.yesBid : v.noBid) : null; if (bid) { pl += (bid - p.price) * p.n; known = true; } });
+        line = poss.map((p) => p.side.toUpperCase() + ' ×' + p.n + ' a $' + p.price.toFixed(2)).join(' · ') + (known ? ' · ahora ' + (pl >= 0 ? '+' : '-') + '$' + Math.abs(pl).toFixed(2) : '');
       } else if (v.dec) {
         line = v.dec; tag = v.dec.indexOf('COMPRAR') === 0 ? 't2' : (v.dec.indexOf('Fase') === 0 ? 't3' : 't1'); tt = v.dec.indexOf('COMPRAR') === 0 ? 'ENTRANDO' : (v.dec.indexOf('Fase') === 0 ? 'OBSERVANDO' : 'ESPERANDO');
       }
       const fl = flashOf(a.sym), fresh = fl && Date.now() - fl.at < BLINK_MS;
       if (pos && !v.err) { // compra activa: azul todo el tiempo que siga abierta
-        c.className += ' f-buy' + (fresh && fl.kind === 'buy' ? ' blink' : ''); tag = 'tf-buy'; tt = 'COMPRÓ ' + pos.side.toUpperCase() + ' ×' + pos.n;
+        c.className += ' f-buy' + (fresh && fl.kind === 'buy' ? ' blink' : ''); tag = 'tf-buy';
       } else if (fl && fl.kind !== 'buy' && !v.err) { // resultado: amarillo si ganó, rojo si perdió (10 min)
         c.className += ' f-' + fl.kind + (fresh ? ' blink' : ''); tag = 'tf-' + fl.kind; tt = fl.kind === 'win' ? 'GANÓ' : 'PERDIÓ'; line = fl.text + ' · hace ' + hace(fl.at);
       }
@@ -279,7 +296,7 @@
     t.className = 'pill ' + (S.mode === 'sim' ? 'sim' : S.mode === 'demo' ? 'demo' : 'real'); $('modeTop').value = S.mode;
   }
   function stopBot(msg) { running = false; $('start').textContent = 'Iniciar bot'; if (wake) { try { wake.release(); } catch (e) {} wake = null; } if (msg) log(msg, 'warn'); }
-  function setMode(m) { stopBot(); S.mode = m; keyObj = null; view_ = {}; saveS(); paintMode(); log('Cuenta: ' + (m === 'sim' ? 'simulada' : m === 'demo' ? 'demo de Kalshi' : 'DINERO REAL') + '. El bot quedó en pausa.', m === 'real' ? 'bad' : ''); tick(); }
+  function setMode(m) { stopBot(); S.mode = m; view_ = {}; saveS(); paintMode(); log('Cuenta: ' + (m === 'sim' ? 'simulada' : m === 'demo' ? 'demo de Kalshi' : 'DINERO REAL') + '. El bot quedó en pausa.', m === 'real' ? 'bad' : ''); tick(); }
   $('modeTop').onchange = () => {
     const m = $('modeTop').value;
     if (m === 'real') { $('realBox').hidden = false; $('modeTop').value = S.mode; return; }
@@ -287,27 +304,57 @@
   };
   $('realBtn').onclick = () => {
     if ($('realOk').value.trim() !== 'REAL') { log('Escribe REAL (mayúsculas) para confirmar.', 'warn'); return; }
-    if (!S.keyId || !S.pem) { log('Primero pega tu Key ID y llave de PRODUCCIÓN en Ajustes.', 'bad'); show(1); return; }
+    if (!hasKey('real')) { log('Primero guarda tu llave REAL en Ajustes → Conectar con Kalshi.', 'bad'); show(1); return; }
     $('realOk').value = ''; $('realBox').hidden = true; setMode('real');
   };
   $('edgeTop').onchange = () => { S.cfg.minEdge = Number($('edgeTop').value) / 100; saveS(); log('Ventaja mínima: ' + $('edgeTop').value + '%'); };
 
+  const CFG = [ // [campo, escala mostrada]
+    ['maxPerWindow', 1], ['cooldownSec', 1], ['minConfidence', 100], ['minPrice', 1], ['maxPrice', 1], ['maxPositions', 1], ['maxLossStreak', 1], ['kelly', 1], ['minBalance', 1],
+    ['maxPerTrade', 1], ['maxExposure', 1], ['maxDailyLoss', 1], ['maxContracts', 1], ['maxTradesPerDay', 1], ['stopLossPct', 1]];
   function loadForm() {
-    $('s_sound').value = S.sound ? '1' : '0'; $('s_vib').value = S.vib ? '1' : '0'; $('keyId').value = S.keyId; $('pem').value = S.pem; $('proxy').value = S.proxy; $('edgeTop').value = String(Math.round(S.cfg.minEdge * 100));
-    const c = S.cfg; ['maxPerTrade', 'maxExposure', 'maxDailyLoss', 'maxContracts', 'maxTradesPerDay', 'stopLossPct'].forEach((k) => ($('c_' + k).value = c[k])); $('c_stopLossOn').value = c.stopLossOn ? '1' : '0';
+    $('s_sound').value = S.sound ? '1' : '0'; $('s_vib').value = S.vib ? '1' : '0'; $('proxy').value = S.proxy; $('edgeTop').value = String(Math.round(S.cfg.minEdge * 100));
+    ['demo', 'real'].forEach((env) => { $('kid_' + env).value = keyOf(env).id; $('pem_' + env).value = keyOf(env).pem; $('st_' + env).textContent = hasKey(env) ? 'Llave guardada. Toca Probar conexión.' : 'Sin llave.'; });
+    const c = S.cfg; CFG.forEach(([k, m]) => { const el = $('c_' + k); if (el) el.value = Math.round(c[k] * m * 1000) / 1000; });
+    $('c_minEdge').value = Math.round(c.minEdge * 1000) / 10; $('c_stopLossOn').value = c.stopLossOn ? '1' : '0';
+    $('howto').open = !hasKey('demo') && !hasKey('real');
   }
+  function readKeys(env) { S.keys[env] = { id: $('kid_' + env).value.trim(), pem: $('pem_' + env).value.trim() }; keyObj[env] = null; }
   $('save').onclick = () => {
     S.sound = $('s_sound').value === '1'; S.vib = $('s_vib').value === '1'; if (S.sound) beep(880, 120); try { if (S.vib && navigator.vibrate) navigator.vibrate(80); } catch (e) {}
-    S.keyId = $('keyId').value.trim(); S.pem = $('pem').value.trim(); S.proxy = $('proxy').value.trim(); keyObj = null;
-    const g = (k) => Number($('c_' + k).value);
-    S.cfg = Object.assign({}, S.cfg, { maxPerTrade: g('maxPerTrade'), maxExposure: Math.min(g('maxExposure'), 100), maxDailyLoss: g('maxDailyLoss'), maxContracts: g('maxContracts'), maxTradesPerDay: g('maxTradesPerDay'), stopLossOn: $('c_stopLossOn').value === '1', stopLossPct: g('stopLossPct') });
-    saveS(); show(0); log('Ajustes guardados. Stop-loss: ' + (S.cfg.stopLossOn ? S.cfg.stopLossPct + '%' : 'apagado'));
+    S.proxy = $('proxy').value.trim(); readKeys('demo'); readKeys('real');
+    const c = Object.assign({}, S.cfg);
+    CFG.forEach(([k, m]) => { const el = $('c_' + k); if (!el) return; const x = Number(el.value); if (el.value !== '' && isFinite(x)) c[k] = x / m; });
+    const me = Number($('c_minEdge').value); if (isFinite(me) && me > 0) c.minEdge = me / 100;
+    c.stopLossOn = $('c_stopLossOn').value === '1'; c.maxExposure = Math.min(c.maxExposure, 100); c.maxPerWindow = Math.max(1, Math.round(c.maxPerWindow));
+    if (c.minPrice >= c.maxPrice) { log('El precio mínimo debe ser menor que el máximo. No guardé.', 'bad'); return; }
+    S.cfg = c; saveS(); loadForm(); show(0);
+    log('Ajustes guardados. Hasta ' + c.maxPerWindow + ' compra(s) por ventana, espera ' + c.cooldownSec + ' s. Stop-loss: ' + (c.stopLossOn ? c.stopLossPct + '%' : 'apagado'));
   };
+  $('c_reset').onclick = () => { S.cfg = Object.assign({}, Core.defaults); saveS(); loadForm(); log('Valores de fábrica restaurados.', 'warn'); };
+  ['demo', 'real'].forEach((env) => {
+    $('file_' + env).onchange = (ev) => { const f = ev.target.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => { $('pem_' + env).value = String(r.result).trim(); $('st_' + env).textContent = 'Archivo cargado: ' + f.name + '. Ahora toca Probar conexión.'; }; r.readAsText(f); };
+    $('test_' + env).onclick = async () => {
+      readKeys(env); saveS(); const st = $('st_' + env);
+      if (!hasKey(env)) { st.className = 'note bad'; st.textContent = 'Falta el Key ID o la llave privada.'; return; }
+      st.className = 'note'; st.textContent = 'Probando…';
+      try {
+        const j = await kreq('GET', '/trade-api/v2/portfolio/balance', null, true, env);
+        st.className = 'note ok'; st.textContent = '✅ Conectado a ' + env.toUpperCase() + '. Saldo: ' + money((j.balance || 0) / 100);
+      } catch (e) {
+        const m = String(e.message || e); let tip = '';
+        if (/401|403|UNAUTHORIZED|signature/i.test(m)) tip = ' · La llave o el Key ID no coinciden, o es una llave de ' + (env === 'demo' ? 'REAL' : 'DEMO') + '.';
+        else if (/fetch|network|CORS/i.test(m)) tip = ' · El navegador no llegó a Kalshi: pon la dirección de tu proxy abajo y prueba de nuevo.';
+        else if (/leer la llave/i.test(m)) tip = ' · Copia la llave completa, con las líneas BEGIN y END.';
+        st.className = 'note bad'; st.textContent = '❌ ' + m.slice(0, 120) + tip;
+      }
+    };
+  });
   function show(i) { $('p1').hidden = i !== 0; $('p2').hidden = i !== 1; $('t1').className = i === 0 ? 'on' : ''; $('t2').className = i === 1 ? 'on' : ''; }
   $('t1').onclick = () => show(0); $('t2').onclick = () => show(1);
   $('start').onclick = async () => {
     if (running) { stopBot('Bot en pausa (solo observa).'); return; }
-    if (S.mode !== 'sim' && (!S.keyId || !S.pem)) { log('Falta Key ID y llave privada en Ajustes.', 'bad'); show(1); return; }
+    if (S.mode !== 'sim' && !hasKey(envOf())) { log('Falta la llave ' + envOf().toUpperCase() + ' en Ajustes → Conectar con Kalshi.', 'bad'); show(1); return; }
     if (!Object.keys(S.assets).some((k) => S.assets[k])) { log('Marca al menos un activo (casilla).', 'warn'); return; }
     running = true; $('start').textContent = 'Pausar bot'; beep(660, 100); try { if (S.vib && navigator.vibrate) navigator.vibrate(60); } catch (e) {} paintLive(); log(tag() + 'Bot iniciado. Mantén la app abierta con la pantalla encendida.', 'ok');
     try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) { log('No pude mantener la pantalla encendida: actívalo tú en Android.', 'warn'); }
