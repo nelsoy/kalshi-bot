@@ -92,7 +92,9 @@
   Core.decide = function (ctx, cfg) {
     const { pYes, confidence, yesAsk, noAsk, elapsedMin, secsLeft, state, balance } = ctx;
     const ph = Core.phase(elapsedMin);
-    if (!ph.trade) return { action: 'skip', reason: 'Fase ' + ph.name + ': sin entradas' };
+    // startMin: minuto desde el que puede comprar (5, 7 o 9). Sin él, usa las fases de siempre.
+    const canTrade = cfg.startMin != null ? elapsedMin >= cfg.startMin && elapsedMin < 14 : ph.trade;
+    if (!canTrade) return { action: 'skip', reason: elapsedMin < 14 ? 'Espera al minuto ' + (cfg.startMin != null ? cfg.startMin : 9) + ' (fase ' + ph.name + ')' : 'Fase ' + ph.name + ': sin entradas' };
     if (secsLeft <= 60) return { action: 'skip', reason: 'Menos de 60 s para cerrar' };
     if (confidence < cfg.minConfidence) return { action: 'skip', reason: 'Confianza baja (' + (confidence * 100).toFixed(0) + '%)' };
     if (!(yesAsk > 0 && noAsk > 0)) return { action: 'skip', reason: 'Sin precios en Kalshi' };
@@ -217,7 +219,36 @@
     minEdge: 0.05, minConfidence: 0.3, minPrice: 0.25, maxPrice: 0.60,
     kelly: 0.2, maxContracts: 10, maxPerTrade: 5, maxExposure: 20,
     maxDailyLoss: 10, maxPositions: 3, stopLossOn: false, stopLossPct: 30, maxTradesPerDay: 20, maxLossStreak: 4, minBalance: 5,
-    maxPerWindow: 3, cooldownSec: 90,
+    maxPerWindow: 3, cooldownSec: 90, startMin: 9,
+  };
+
+  // ---------- Laboratorio de estrategias ----------
+  // 27 combinaciones que se prueban a la vez con 1 contrato virtual cada una (sin dinero).
+  Core.LAB = (function () {
+    const v = [];
+    for (const startMin of [5, 7, 9]) for (const minEdge of [0.02, 0.04, 0.06]) for (const maxPrice of [0.6, 0.75, 0.85])
+      v.push({ id: startMin + '|' + Math.round(minEdge * 100) + '|' + Math.round(maxPrice * 100), startMin, minEdge, maxPrice });
+    return v;
+  })();
+  Core.labVariant = (id) => Core.LAB.find((v) => v.id === id) || null;
+  // Resultado de 1 contrato comprado a `price`, con comisión de entrada
+  Core.labPnl = function (price, won) {
+    const f = Core.fee(price, 1);
+    return { pnl: (won ? 1 - price : -price) - f, cost: price + f };
+  };
+  // Informe: ordena las combinaciones y mide si la ventaja es real o puede ser suerte
+  Core.labReport = function (lab, minN = 30) {
+    const st = (lab && lab.st) || {}, by = (lab && lab.bySym) || {};
+    const rows = Core.LAB.map((v) => {
+      const [n, w, pnl, cost] = st[v.id] || [0, 0, 0, 0];
+      const wr = n ? w / n : 0, need = n ? cost / n : 0; // para no perder hay que acertar más que el costo promedio
+      const z = n && need > 0 && need < 1 ? (wr - need) / Math.sqrt((need * (1 - need)) / n) : 0;
+      return Object.assign({}, v, { n, w, wr, need, pnl, cost, roi: cost ? pnl / cost : 0, avg: n ? pnl / n : 0, z, sym: by[v.id] || {} });
+    });
+    const ready = rows.filter((r) => r.n >= minN).sort((a, b) => b.pnl - a.pnl);
+    const rest = rows.filter((r) => r.n < minN).sort((a, b) => b.n - a.n || b.pnl - a.pnl);
+    const total = rows.reduce((s, r) => s + r.n, 0);
+    return { rows: ready.concat(rest), best: ready[0] || null, total, minN, pending: !lab ? 0 : Array.isArray(lab.pend) ? lab.pend.length : Number(lab.pend) || 0, since: lab && lab.since };
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = Core; else root.Core = Core;

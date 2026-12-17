@@ -78,6 +78,9 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
 .spark .gys{fill:none;stroke:var(--ok);stroke-width:2;vector-effect:non-scaling-stroke}.spark .gpm{fill:none;stroke:var(--acc);stroke-width:1.5;stroke-dasharray:4 3;vector-effect:non-scaling-stroke}.spark .gdot{fill:var(--ok)}
 .lab .k{display:inline-block;width:10px;height:2px;margin:0 3px 3px 6px;vertical-align:middle}.k.ys{background:var(--ok)}.k.pm{background:var(--acc)}.k.in{background:#c9d3d8}
 @media (prefers-reduced-motion:reduce){.ynbar i{transition:none}}
+.labadv{font-size:13px;line-height:1.45;background:#0c1114;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-top:6px}.labadv ul{margin:4px 0 0;padding-left:18px}.labadv li{margin:3px 0}
+.lvl{font-size:11px;padding:1px 7px;border-radius:99px;margin-left:4px}.lvl.l0{background:#1d252a;color:var(--mut)}.lvl.l1{background:#2b2410;color:var(--warn)}.lvl.l2{background:#0f2a21;color:var(--ok)}
+#labBody tr.best td{color:var(--ok);font-weight:700}#labBody tr.few td{color:var(--mut)}
 </style></head><body>
 <h1><span>Kalshi Bot 15m</span><span id="modeTag" class="pill sim">SIMULADO</span></h1>
 <div class="sum" aria-label="Resumen de hoy">
@@ -129,6 +132,14 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
 </section>
 
 <section id="p3" hidden>
+ <div class="card" id="labBox"><b>🧪 Laboratorio de estrategias (nube)</b>
+  <p class="note">El bot de la nube prueba 27 combinaciones a la vez en cada contrato que tengas marcado: desde qué minuto compra (5, 7 o 9), qué ventaja mínima pide (2, 4 o 6 %) y hasta qué precio paga (60, 75 u 85¢). Cada una con 1 contrato virtual, sin dinero, y se califica con el resultado oficial de Kalshi.</p>
+  <div id="labAdv" class="labadv">Toca Actualizar.</div>
+  <table class="htab" style="margin-top:6px"><thead><tr><th>#</th><th>Estrategia</th><th>Ops</th><th>Aciertos</th><th>Resultado</th></tr></thead><tbody id="labBody"></tbody></table>
+  <div id="labSyms" class="note"></div>
+  <div class="grid g3" style="margin-top:6px"><button id="labRef">Actualizar</button><button id="labApply" class="go" disabled>Aplicar la mejor</button><button id="labReset">Reiniciar</button></div>
+  <p class="note">Esto es un estudio con datos pasados, no una garantía. Con dinero real puede haber diferencias de precio y nada asegura que repita resultados.</p>
+ </div>
  <div class="card">
   <div class="grid g3">
    <div><label for="h_src">Origen</label><select id="h_src"><option value="cel">Este celular</option><option value="nube">Bot en la nube</option></select></div>
@@ -186,6 +197,7 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
   <div class="grid">
    <div><label for="c_minEdge">Ventaja mínima %</label><input id="c_minEdge" type="number" step="0.5" min="0"></div>
    <div><label for="c_minConfidence">Confianza mínima %</label><input id="c_minConfidence" type="number" step="5" min="0" max="100"></div>
+   <div><label for="c_startMin">Empieza a comprar en minuto</label><select id="c_startMin"><option value="5">5</option><option value="7">7</option><option value="9">9 (recomendado al inicio)</option></select></div>
    <div><label for="c_maxPerWindow">Compras por ventana de 15 min</label><input id="c_maxPerWindow" type="number" step="1" min="1"></div>
    <div><label for="c_cooldownSec">Espera entre compras (s)</label><input id="c_cooldownSec" type="number" step="15" min="0"></div>
    <div><label for="c_minPrice">Precio mínimo ($)</label><input id="c_minPrice" type="number" step="0.01" min="0.01" max="0.99"></div>

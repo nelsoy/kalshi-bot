@@ -42,6 +42,13 @@ Despliega `proxy-worker.js` en Cloudflare Workers (gratis) y pega su dirección 
 - En Simulado, las materias primas se cierran con el resultado oficial de Kalshi.
 - Café queda sin precio (Hyperliquid no lo tiene).
 
+## Novedades v15: laboratorio de estrategias
+- La nube prueba 27 combinaciones a la vez (minuto de inicio 5/7/9 × ventaja 2/4/6 % × precio máximo 60/75/85¢), con 1 contrato virtual cada una y sin dinero.
+- Cada prueba se califica con el resultado oficial de Kalshi. El registro queda guardado en la nube, separado por precios reales (Simulado/Real) y de Demo.
+- En Historial → 🧪 Laboratorio: ranking, informe del asesor (acierto vs. lo que necesita para no perder, confianza estadística, activos que pierden) y botón "Aplicar la mejor".
+- Nuevo ajuste: "Empieza a comprar en minuto" (5, 7 o 9).
+- Tarjetas con barra SÍ/NO, precio contra la meta y gráfica de la ventana en operaciones abiertas.
+
 ## Qué NO hace (a diferencia del bot de PC)
 - Solo funciona con la app abierta y la pantalla encendida (un celular no deja correr páginas web en segundo plano).
 - Algunos activos (HYPE, ZEC, BNB, NEAR) pueden no existir en Coinbase: la app mostrará error solo para ese activo.

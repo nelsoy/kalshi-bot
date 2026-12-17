@@ -417,7 +417,7 @@
   $('edgeTop').onchange = () => { S.cfg.minEdge = Number($('edgeTop').value) / 100; saveS(); log('Ventaja mínima: ' + $('edgeTop').value + '%'); };
 
   const CFG = [ // [campo, escala mostrada]
-    ['maxPerWindow', 1], ['cooldownSec', 1], ['minConfidence', 100], ['minPrice', 1], ['maxPrice', 1], ['maxPositions', 1], ['maxLossStreak', 1], ['kelly', 1], ['minBalance', 1],
+    ['startMin', 1], ['maxPerWindow', 1], ['cooldownSec', 1], ['minConfidence', 100], ['minPrice', 1], ['maxPrice', 1], ['maxPositions', 1], ['maxLossStreak', 1], ['kelly', 1], ['minBalance', 1],
     ['maxPerTrade', 1], ['maxExposure', 1], ['maxDailyLoss', 1], ['maxContracts', 1], ['maxTradesPerDay', 1], ['stopLossPct', 1]];
   function loadForm() {
     $('s_sound').value = S.sound ? '1' : '0'; $('s_vib').value = S.vib ? '1' : '0'; $('proxy').value = S.proxy; $('edgeTop').value = String(Math.round(S.cfg.minEdge * 100));
@@ -468,7 +468,62 @@
       }
     };
   });
-  function show(i) { [0, 1, 2].forEach((k) => { $('p' + (k + 1)).hidden = i !== k; $('t' + (k + 1)).className = i === k ? 'on' : ''; }); if (i === 2) paintHist(); }
+  function show(i) { [0, 1, 2].forEach((k) => { $('p' + (k + 1)).hidden = i !== k; $('t' + (k + 1)).className = i === k ? 'on' : ''; }); if (i === 2) { paintHist(); labLoad(); } }
+  // ---------- Laboratorio (asesor de pruebas) ----------
+  let labRep = null;
+  const pc = (x) => Math.round(x * 100) + '%';
+  const vName = (r) => 'min ' + r.startMin + ' · ≥' + Math.round(r.minEdge * 100) + '% · ≤' + Math.round(r.maxPrice * 100) + '¢';
+  async function labLoad() {
+    const adv = $('labAdv');
+    if (!cloudCfg().url || !cloudCfg().token) { adv.textContent = 'Conecta el bot de la nube en Ajustes para usar el laboratorio.'; return; }
+    adv.textContent = 'Leyendo el laboratorio…';
+    try { const L = await cloud('/lab'); labRep = Core.labReport(L, 30); labRep.env = L.env; labRep.on = L.on; paintLab(); }
+    catch (e) { adv.textContent = 'No pude leer el laboratorio: ' + e.message + ' (¿actualizaste el Worker?)'; }
+  }
+  function paintLab() {
+    const R = labRep, adv = $('labAdv'), body = $('labBody'); body.textContent = ''; $('labSyms').textContent = '';
+    const src = R.env === 'demo' ? 'precios de la Demo de Kalshi (pueden ser poco realistas)' : 'precios reales de Kalshi';
+    const items = [];
+    if (!R.on) items.push('⏸️ El laboratorio está apagado en la nube.');
+    items.push('Fuente: ' + src + '. Operaciones de prueba calificadas: <b>' + R.total + '</b> · esperando resultado: ' + R.pending + (R.since ? ' · desde ' + new Date(R.since).toLocaleDateString() : '') + '.');
+    const b = R.best;
+    if (!b) {
+      const top = R.rows[0];
+      items.push('🔎 Todavía estoy recolectando datos. Necesito al menos ' + R.minN + ' operaciones de una misma estrategia para opinar' + (top && top.n ? ' (la que más lleva tiene ' + top.n + ').' : '.'));
+      items.push('Déjalo correr: con varios activos marcados, en 1 o 2 días suele haber suficientes datos.');
+    } else {
+      const lvl = b.n >= 100 && b.z >= 2 ? ['l2', 'confianza alta'] : b.n >= 60 && b.z >= 1 ? ['l1', 'confianza media'] : ['l0', 'confianza baja'];
+      items.push('🏆 <b>Mejor estrategia hasta ahora:</b> empezar en el minuto ' + b.startMin + ', pedir ventaja de ' + Math.round(b.minEdge * 100) + '% o más y pagar hasta ' + Math.round(b.maxPrice * 100) + '¢. <span class="lvl ' + lvl[0] + '">' + lvl[1] + '</span>');
+      items.push('Acertó ' + b.w + ' de ' + b.n + ' (' + pc(b.wr) + '). Para no perder necesita ' + pc(b.need) + '. Resultado: ' + money(b.pnl) + ' por contrato en total, ' + money(b.avg) + ' por operación, rendimiento ' + pc(b.roi) + '.');
+      if (b.pnl <= 0) items.push('⚠️ Ninguna estrategia con datos suficientes está ganando. Mi recomendación: <b>no pasar a dinero real</b> todavía.');
+      else if (b.z < 1) items.push('⚠️ Gana, pero con estos datos puede ser suerte. Sigue probando antes de usar dinero real.');
+      else if (b.z < 2) items.push('📈 Prometedora. Cuando llegue a 100 operaciones y se mantenga, se puede pensar en dinero real con montos mínimos.');
+      else items.push('✅ La ventaja se ve estadísticamente sólida. Si pasas a dinero real, empieza con el mínimo y compara contra este registro.');
+      const syms = Object.entries(b.sym).map(([s, v]) => ({ s, n: v[0], w: v[1], pnl: v[2] })).sort((x, y) => y.pnl - x.pnl);
+      const bad = syms.filter((x) => x.n >= 10 && x.pnl < 0).map((x) => x.s);
+      if (bad.length) items.push('🚫 Con esta estrategia pierden: <b>' + bad.join(', ') + '</b>. Te sugiero desmarcarlos.');
+      $('labSyms').textContent = 'Por activo (mejor estrategia): ' + syms.map((x) => x.s + ' ' + x.w + '/' + x.n + ' ' + money(x.pnl)).join(' · ');
+    }
+    adv.innerHTML = '<ul>' + items.map((t) => '<li>' + t + '</li>').join('') + '</ul>';
+    R.rows.slice(0, 10).forEach((r, i) => {
+      const tr = document.createElement('tr'); tr.className = r === b ? 'best' : r.n < R.minN ? 'few' : '';
+      [String(i + 1), vName(r), String(r.n), r.n ? pc(r.wr) + ' / ' + pc(r.need) : '—', r.n ? money(r.pnl) : '—'].forEach((t) => { const td = document.createElement('td'); td.textContent = t; tr.appendChild(td); });
+      body.appendChild(tr);
+    });
+    $('labApply').disabled = !(b && b.pnl > 0);
+  }
+  $('labRef').onclick = labLoad;
+  $('labApply').onclick = async () => {
+    const b = labRep && labRep.best; if (!b) return;
+    if (!confirm('¿Usar esta estrategia en el bot?\nEmpezar en minuto ' + b.startMin + ', ventaja ≥' + Math.round(b.minEdge * 100) + '%, precio ≤' + Math.round(b.maxPrice * 100) + '¢.\nNo cambia tu cuenta (Simulado/Demo/Real).')) return;
+    Object.assign(S.cfg, { startMin: b.startMin, minEdge: b.minEdge, maxPrice: b.maxPrice }); saveS(); loadForm();
+    try { cloudState = await cloud('/control', { cfg: S.cfg }); log('🧪 Estrategia del laboratorio aplicada aquí y en la nube: ' + vName(b) + '.', 'ok'); }
+    catch (e) { log('🧪 Estrategia aplicada en este celular. La nube no respondió: ' + e.message, 'warn'); }
+  };
+  $('labReset').onclick = async () => {
+    if (!confirm('¿Borrar todos los resultados del laboratorio y empezar de cero?')) return;
+    try { await cloud('/lab-reset', {}); log('🧪 Laboratorio reiniciado.', 'warn'); labLoad(); } catch (e) { log('No pude reiniciar: ' + e.message, 'bad'); }
+  };
   // ---------- Bot en la nube ----------
   let cloudState = null, cloudErr = '';
   const cloudCfg = () => S.cloud || { url: '', token: '' };

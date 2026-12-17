@@ -94,7 +94,9 @@
   Core.decide = function (ctx, cfg) {
     const { pYes, confidence, yesAsk, noAsk, elapsedMin, secsLeft, state, balance } = ctx;
     const ph = Core.phase(elapsedMin);
-    if (!ph.trade) return { action: 'skip', reason: 'Fase ' + ph.name + ': sin entradas' };
+    // startMin: minuto desde el que puede comprar (5, 7 o 9). Sin él, usa las fases de siempre.
+    const canTrade = cfg.startMin != null ? elapsedMin >= cfg.startMin && elapsedMin < 14 : ph.trade;
+    if (!canTrade) return { action: 'skip', reason: elapsedMin < 14 ? 'Espera al minuto ' + (cfg.startMin != null ? cfg.startMin : 9) + ' (fase ' + ph.name + ')' : 'Fase ' + ph.name + ': sin entradas' };
     if (secsLeft <= 60) return { action: 'skip', reason: 'Menos de 60 s para cerrar' };
     if (confidence < cfg.minConfidence) return { action: 'skip', reason: 'Confianza baja (' + (confidence * 100).toFixed(0) + '%)' };
     if (!(yesAsk > 0 && noAsk > 0)) return { action: 'skip', reason: 'Sin precios en Kalshi' };
@@ -219,7 +221,36 @@
     minEdge: 0.05, minConfidence: 0.3, minPrice: 0.25, maxPrice: 0.60,
     kelly: 0.2, maxContracts: 10, maxPerTrade: 5, maxExposure: 20,
     maxDailyLoss: 10, maxPositions: 3, stopLossOn: false, stopLossPct: 30, maxTradesPerDay: 20, maxLossStreak: 4, minBalance: 5,
-    maxPerWindow: 3, cooldownSec: 90,
+    maxPerWindow: 3, cooldownSec: 90, startMin: 9,
+  };
+
+  // ---------- Laboratorio de estrategias ----------
+  // 27 combinaciones que se prueban a la vez con 1 contrato virtual cada una (sin dinero).
+  Core.LAB = (function () {
+    const v = [];
+    for (const startMin of [5, 7, 9]) for (const minEdge of [0.02, 0.04, 0.06]) for (const maxPrice of [0.6, 0.75, 0.85])
+      v.push({ id: startMin + '|' + Math.round(minEdge * 100) + '|' + Math.round(maxPrice * 100), startMin, minEdge, maxPrice });
+    return v;
+  })();
+  Core.labVariant = (id) => Core.LAB.find((v) => v.id === id) || null;
+  // Resultado de 1 contrato comprado a `price`, con comisión de entrada
+  Core.labPnl = function (price, won) {
+    const f = Core.fee(price, 1);
+    return { pnl: (won ? 1 - price : -price) - f, cost: price + f };
+  };
+  // Informe: ordena las combinaciones y mide si la ventaja es real o puede ser suerte
+  Core.labReport = function (lab, minN = 30) {
+    const st = (lab && lab.st) || {}, by = (lab && lab.bySym) || {};
+    const rows = Core.LAB.map((v) => {
+      const [n, w, pnl, cost] = st[v.id] || [0, 0, 0, 0];
+      const wr = n ? w / n : 0, need = n ? cost / n : 0; // para no perder hay que acertar más que el costo promedio
+      const z = n && need > 0 && need < 1 ? (wr - need) / Math.sqrt((need * (1 - need)) / n) : 0;
+      return Object.assign({}, v, { n, w, wr, need, pnl, cost, roi: cost ? pnl / cost : 0, avg: n ? pnl / n : 0, z, sym: by[v.id] || {} });
+    });
+    const ready = rows.filter((r) => r.n >= minN).sort((a, b) => b.pnl - a.pnl);
+    const rest = rows.filter((r) => r.n < minN).sort((a, b) => b.n - a.n || b.pnl - a.pnl);
+    const total = rows.reduce((s, r) => s + r.n, 0);
+    return { rows: ready.concat(rest), best: ready[0] || null, total, minN, pending: !lab ? 0 : Array.isArray(lab.pend) ? lab.pend.length : Number(lab.pend) || 0, since: lab && lab.since };
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = Core; else root.Core = Core;
@@ -234,7 +265,7 @@
 //   ALLOW_REAL = "si" solo si aceptas que el bot de la nube use dinero real.
 const Core = globalThis.Core;
 const BASE = { demo: 'https://external-api.demo.kalshi.co', real: 'https://api.elections.kalshi.com' };
-const VERSION = 'nube-1';
+const VERSION = 'nube-2';
 const money = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2);
 const today = () => new Date().toISOString().slice(0, 10);
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,x-token', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
@@ -242,7 +273,7 @@ const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, header
 
 function defaults() {
   return {
-    settings: { run: false, mode: 'sim', assets: { BTC: true, ETH: true }, cfg: Object.assign({}, Core.defaults) },
+    settings: { run: false, lab: true, mode: 'sim', assets: { BTC: true, ETH: true }, cfg: Object.assign({}, Core.defaults) },
     state: { simBalance: 100, positions: [], history: [], day: '', dayPnl: {}, dayWon: {}, dayLost: {}, nWon: {}, nLost: {}, tradesToday: 0, lossStreak: 0, windows: {}, log: [], lastRun: 0, lastErr: '', balance: null },
   };
 }
@@ -402,6 +433,39 @@ function makeBot(env, B) {
     D.positions.push(pos); D.tradesToday++;
     log('COMPRÓ ' + a.sym + ' ' + d.side.toUpperCase() + ' ×' + pos.n + ' a $' + d.price.toFixed(2) + ' (' + d.reason + ')', 'buy');
   }
+  // ---------- Laboratorio: 27 estrategias virtuales a la vez (1 contrato, sin dinero) ----------
+  const LAB_STATE = { dayPnl: 0, exposure: 0, openPositions: 0, tradesToday: 0, lossStreak: 0, windowBlock: '' };
+  function labOf() { // datos separados por fuente de precios: real (Simulado/Real) o demo
+    if (!D.labs) D.labs = {};
+    const k = pubEnv(); return D.labs[k] || (D.labs[k] = { since: Date.now(), pend: [], st: {}, bySym: {} });
+  }
+  function labObserve(a, m, closeMs, ctx) {
+    if (S.lab === false) return;
+    const L = labOf(), have = new Set(L.pend.filter((p) => p.tk === m.ticker).map((p) => p.v));
+    for (const v of Core.LAB) {
+      if (have.has(v.id)) continue; // cada estrategia entra 1 vez por ventana
+      const cfg = Object.assign({}, S.cfg, { startMin: v.startMin, minEdge: v.minEdge, maxPrice: v.maxPrice });
+      const d = Core.decide(Object.assign({}, ctx, { state: LAB_STATE, balance: 1000 }), cfg);
+      if (d.action === 'buy') L.pend.push({ tk: m.ticker, sym: a.sym, v: v.id, s: d.side, p: d.price, c: closeMs, at: Date.now() });
+    }
+  }
+  async function labSettle() {
+    const L = D.labs && D.labs[pubEnv()]; if (!L || !L.pend.length) return;
+    const now = Date.now();
+    const due = [...new Set(L.pend.filter((p) => now > p.c + 20000).map((p) => p.tk))].slice(0, 8); // máx. 8 consultas por minuto
+    for (const tk of due) {
+      let res = null;
+      try { const j = await pub('/trade-api/v2/markets/' + tk); res = j.market && j.market.result; } catch (e) { continue; }
+      if (res !== 'yes' && res !== 'no') { L.pend = L.pend.filter((p) => !(p.tk === tk && now - p.c > 3 * 3600e3)); continue; }
+      L.pend = L.pend.filter((p) => {
+        if (p.tk !== tk) return true;
+        const won = p.s === res, r = Core.labPnl(p.p, won);
+        const t = L.st[p.v] || (L.st[p.v] = [0, 0, 0, 0]); t[0]++; t[1] += won ? 1 : 0; t[2] = +(t[2] + r.pnl).toFixed(4); t[3] = +(t[3] + r.cost).toFixed(4);
+        const bs = L.bySym[p.v] || (L.bySym[p.v] = {}), u = bs[p.sym] || (bs[p.sym] = [0, 0, 0]); u[0]++; u[1] += won ? 1 : 0; u[2] = +(u[2] + r.pnl).toFixed(4);
+        return false;
+      });
+    }
+  }
   async function evalAsset(a, balance) {
     const { closes, t, src } = await getCloses(a);
     let f = Core.features(closes);
@@ -418,6 +482,7 @@ function makeBot(env, B) {
       f = Core.features(rb.closes); out.spot = f.last;
     }
     const pr = Core.probYes(f, strike, minLeft);
+    try { labObserve(a, m, closeMs, { pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft }); } catch (e) { D.lastErr = 'lab: ' + e.message; }
     const open = D.positions.filter((p) => !p.done && p.mode === mode());
     const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: D.tradesToday, lossStreak: D.lossStreak, windowBlock: winBlock(m.ticker) };
     const d = Core.decide({ pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft, state, balance }, S.cfg);
@@ -434,9 +499,10 @@ function makeBot(env, B) {
       try { D.view[a.sym] = await evalAsset(a, balance); } catch (e) { D.view[a.sym] = { sym: a.sym, err: String(e.message || e).slice(0, 200) }; }
     }
     await manage();
+    try { await labSettle(); } catch (e) { D.lastErr = 'lab: ' + e.message; }
     D.lastRun = Date.now(); D.mode = mode();
   }
-  return { tick, mode, getBalance };
+  return { tick, mode, getBalance, labEnv: pubEnv };
 }
 
 async function authed(req, env) {
@@ -450,6 +516,7 @@ function summary(env, B) {
     hasKeys: { demo: !!(env.KALSHI_KEY_ID_DEMO && env.KALSHI_PRIVATE_KEY_DEMO), real: !!(env.KALSHI_KEY_ID_REAL && env.KALSHI_PRIVATE_KEY_REAL) },
     lastRun: D.lastRun, lastErr: D.lastErr, balance: m === 'sim' ? D.simBalance : D.balance,
     today: { pnl: D.dayPnl[m] || 0, won: D.dayWon[m] || 0, lost: D.dayLost[m] || 0, nWon: D.nWon[m] || 0, nLost: D.nLost[m] || 0, trades: D.tradesToday },
+    lab: S.lab !== false, labPending: D.labs && D.labs[m === 'demo' ? 'demo' : 'real'] ? D.labs[m === 'demo' ? 'demo' : 'real'].pend.length : 0,
     positions: D.positions.filter((p) => !p.done), history: D.history.slice(0, 300), log: D.log.slice(0, 40), view: D.view || {},
   };
 }
@@ -458,7 +525,7 @@ export default {
   async scheduled(event, env, ctx) {
     if (!env.BOT) return;
     const B = await load(env);
-    if (!B.settings.run && !(B.state.positions || []).some((p) => !p.done)) { B.state.lastRun = Date.now(); await env.BOT.put('state', JSON.stringify(B.state)); return; }
+    if (!B.settings.run && B.settings.lab === false && !(B.state.positions || []).some((p) => !p.done)) { B.state.lastRun = Date.now(); await env.BOT.put('state', JSON.stringify(B.state)); return; }
     const bot = makeBot(env, B);
     try { await bot.tick(); } catch (e) { B.state.lastErr = String(e.message || e); }
     await saveAll(env, B);
@@ -484,9 +551,19 @@ export default {
       if (body.assets && typeof body.assets === 'object') S.assets = body.assets;
       if (body.cfg && typeof body.cfg === 'object') S.cfg = Object.assign({}, Core.defaults, S.cfg, body.cfg);
       if (typeof body.run === 'boolean') S.run = body.run;
+      if (typeof body.lab === 'boolean') S.lab = body.lab;
       B.state.log.unshift({ t: Date.now(), m: 'Ajustes desde la app: ' + (S.run ? 'ENCENDIDO' : 'APAGADO') + ' · ' + S.mode.toUpperCase(), c: 'warn' });
       await saveAll(env, B);
       return json(summary(env, B));
+    }
+    if (u.pathname === '/lab') { // laboratorio de la fuente de precios actual
+      const env_ = makeBot(env, B).labEnv(), L = (B.state.labs && B.state.labs[env_]) || { since: null, pend: [], st: {}, bySym: {} };
+      return json({ env: env_, on: B.settings.lab !== false, since: L.since, pend: L.pend.length, st: L.st, bySym: L.bySym });
+    }
+    if (u.pathname === '/lab-reset' && req.method === 'POST') {
+      const env_ = makeBot(env, B).labEnv(); if (B.state.labs) delete B.state.labs[env_];
+      B.state.log.unshift({ t: Date.now(), m: 'Laboratorio reiniciado (' + env_ + ')', c: 'warn' }); await saveAll(env, B);
+      return json({ ok: true });
     }
     if (u.pathname === '/ahora' && req.method === 'POST') { // revisar ya, sin esperar al minuto
       const bot = makeBot(env, B);
