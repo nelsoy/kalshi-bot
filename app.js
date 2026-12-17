@@ -11,9 +11,15 @@
   if (typeof D.dayPnl !== 'object') D.dayPnl = {};
   let lastOk = 0, hiddenAt = 0, bgNote = '', audio = null;
   // Resaltado de eventos: azul al comprar, amarillo si ganó, rojo si perdió
-  const flash = {}; let lastEvt = null;
-  const FLASH_MS = 120000;
-  function mark(sym, kind, text) { const e = { sym, kind, text, until: Date.now() + FLASH_MS }; flash[sym] = e; lastEvt = e; }
+  // Se guarda en el teléfono para que no se pierda al cerrar o recargar la app
+  const FLASH_MS = 10 * 60000, BLINK_MS = 8000;
+  const fkey = (sym) => S.mode + '|' + sym;
+  function mark(sym, kind, text) {
+    if (typeof D.flash !== 'object' || !D.flash) D.flash = {};
+    const e = { sym, kind, text, at: Date.now(), mode: S.mode }; D.flash[fkey(sym)] = e; D.lastEvt = e; save();
+  }
+  const flashOf = (sym) => { const e = D.flash && D.flash[fkey(sym)]; return e && Date.now() - e.at < FLASH_MS ? e : null; };
+  const hace = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min'; };
   let view = 'BTC', running = false, busy = false, keyObj = null, lastErr = {}, wake = null, view_ = {};
   const today = () => new Date().toISOString().slice(0, 10);
   const save = () => store.set('kbot.data', D);
@@ -215,12 +221,13 @@
     const on = ASSETS.filter((a) => S.assets[a.sym]).map((a) => a.sym).join(', ') || 'ningún activo';
     let cls, t, sub;
     if (ago != null && ago > 20) { cls = 'err'; t = 'SIN REVISAR'; sub = 'Hace ' + ago + ' s que no reviso. ' + (document.visibilityState === 'hidden' ? 'La app está en segundo plano.' : 'Revisa tu internet.') + bgNote; }
-    else if (errs.length && errs.length === ASSETS.filter((a) => S.assets[a.sym] || a.sym === view).length) { cls = 'err'; t = 'ERROR'; sub = errs[0].sym + ': ' + errs[0].err.slice(0, 90); }
+    else if (errs.length && errs.length === ASSETS.filter((a) => S.assets[a.sym] || a.sym === view).length) { cls = 'err'; t = 'ERROR'; sub = errs[0].sym + ': ' + String(view_[errs[0].sym].err).slice(0, 90) + (/fetch/i.test(view_[errs[0].sym].err) ? ' · Sin conexión con Coinbase o Kalshi: revisa internet, DNS privado o bloqueador.' : ''); }
     else if (running) { cls = 'run'; t = 'TRABAJANDO'; sub = 'Buscando entrada en ' + on + (ago != null ? ' · revisó hace ' + ago + ' s' : '') + bgNote; }
     else { cls = 'pause'; t = 'PAUSADO'; sub = 'Solo observo, no opero' + (ago != null ? ' · revisó hace ' + ago + ' s' : ''); }
     st.className = 'status ' + cls; $('stTxt').textContent = t; $('stSub').textContent = sub;
     const ev = $('evt');
-    if (lastEvt && Date.now() < lastEvt.until) { ev.hidden = false; ev.className = 'evt f-' + lastEvt.kind; ev.textContent = lastEvt.text + ' · hace ' + Math.round((Date.now() - (lastEvt.until - FLASH_MS)) / 1000) + ' s'; }
+    const le = D.lastEvt;
+    if (le && le.mode === S.mode && Date.now() - le.at < FLASH_MS) { ev.hidden = false; ev.className = 'evt f-' + le.kind + (Date.now() - le.at < BLINK_MS ? ' blink' : ''); ev.textContent = le.text + ' · hace ' + hace(le.at); }
     else ev.hidden = true;
     const v = view_[view] || {}; $('wsym').textContent = view;
     if (v.secsLeft != null) {
@@ -244,8 +251,12 @@
       } else if (v.dec) {
         line = v.dec; tag = v.dec.indexOf('COMPRAR') === 0 ? 't2' : (v.dec.indexOf('Fase') === 0 ? 't3' : 't1'); tt = v.dec.indexOf('COMPRAR') === 0 ? 'ENTRANDO' : (v.dec.indexOf('Fase') === 0 ? 'OBSERVANDO' : 'ESPERANDO');
       }
-      const fl = flash[a.sym];
-      if (fl && Date.now() < fl.until) { c.className += ' f-' + fl.kind; tag = 'tf-' + fl.kind; tt = fl.kind === 'buy' ? 'COMPRÓ' : fl.kind === 'win' ? 'GANÓ' : 'PERDIÓ'; if (fl.kind !== 'buy' || !pos) line = fl.text; }
+      const fl = flashOf(a.sym), fresh = fl && Date.now() - fl.at < BLINK_MS;
+      if (pos && !v.err) { // compra activa: azul todo el tiempo que siga abierta
+        c.className += ' f-buy' + (fresh && fl.kind === 'buy' ? ' blink' : ''); tag = 'tf-buy'; tt = 'COMPRÓ ' + pos.side.toUpperCase() + ' ×' + pos.n;
+      } else if (fl && fl.kind !== 'buy' && !v.err) { // resultado: amarillo si ganó, rojo si perdió (10 min)
+        c.className += ' f-' + fl.kind + (fresh ? ' blink' : ''); tag = 'tf-' + fl.kind; tt = fl.kind === 'win' ? 'GANÓ' : 'PERDIÓ'; line = fl.text + ' · hace ' + hace(fl.at);
+      }
       const top = document.createElement('div'); top.className = 'a';
       const b = document.createElement('b'); b.textContent = a.sym + (v.spot ? ' $' + v.spot.toLocaleString(undefined, { maximumFractionDigits: 4 }) : '');
       const g = document.createElement('span'); g.className = 'tag ' + tag; g.textContent = tt; top.appendChild(b); top.appendChild(g);
