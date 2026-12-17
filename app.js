@@ -241,7 +241,7 @@
       let balance = 0; try { balance = await getBalance(); } catch (e) { note('saldo', e.message); }
       const syms = ASSETS.filter((a) => S.assets[a.sym] || a.sym === view);
       for (const a of syms) {
-        try { view_[a.sym] = await evalAsset(a, balance); lastErr[a.sym] = ''; } catch (e) { note(a.sym, e.message); view_[a.sym] = { sym: a.sym, err: e.message }; }
+        try { view_[a.sym] = await evalAsset(a, balance); lastErr[a.sym] = ''; track(view_[a.sym]); } catch (e) { note(a.sym, e.message); view_[a.sym] = { sym: a.sym, err: e.message }; }
       }
       await manage();
       lastOk = Date.now(); paint(balance);
@@ -266,6 +266,49 @@
       mark(a.sym, 'buy', '🛒 COMPRÓ ' + a.sym + ' ' + d.side.toUpperCase() + ' ×' + pos.n + ' a $' + d.price.toFixed(2));
       log(tag() + 'Compra ' + a.sym + ' ' + d.side.toUpperCase() + ' x' + pos.n + ' @ ' + d.price.toFixed(2) + ' (' + d.reason + ')', 'hl-buy');
     } catch (e) { log('Orden falló: ' + e.message, 'bad'); save(); }
+  }
+
+  // ---------- Gráfica de cada ventana (solo en memoria, máx. ~160 puntos por mercado) ----------
+  const hist = {};
+  const midOf = (b, k) => (b > 0 && k > 0 ? (b + k) / 2 : k > 0 ? k : b > 0 ? b : null);
+  function track(v) {
+    if (!v || !v.tk || v.yesAsk == null) return;
+    const y = midOf(v.yesBid, v.yesAsk); if (y == null) return;
+    const h = hist[v.tk] || (hist[v.tk] = []);
+    h.push([15 - v.secsLeft / 60, y, v.pm != null ? v.pm : null]);
+    if (h.length > 160) h.shift();
+    Object.keys(hist).forEach((k) => { if (k !== v.tk && k.split('-')[0] === v.tk.split('-')[0]) delete hist[k]; }); // borra ventanas viejas
+  }
+  // Barra SÍ / NO: cuánto paga el mercado por cada lado ahora mismo
+  function yesNoBar(v) {
+    const y = midOf(v.yesBid, v.yesAsk), n = midOf(v.noBid, v.noAsk); if (y == null || n == null) return null;
+    const pct = Math.round(Math.max(0, Math.min(1, y / (y + n))) * 100);
+    const box = document.createElement('div'); box.className = 'ynb';
+    box.innerHTML = '<div class="ynl"><span class="ok">SÍ ' + Math.round(y * 100) + '¢</span>' + (v.pm != null ? '<span class="mut">bot: ' + Math.round(v.pm * 100) + '% SÍ</span>' : '') + '<span class="bad">NO ' + Math.round(n * 100) + '¢</span></div>' +
+      '<div class="ynbar"><i style="width:' + pct + '%"></i></div>';
+    return box;
+  }
+  // Precio actual contra la meta (strike)
+  function goalLine(v) {
+    if (!(v.spot > 0) || !(v.strike > 0)) return null;
+    const d = v.spot - v.strike, up = d >= 0, f = (x) => x.toLocaleString(undefined, { maximumFractionDigits: v.strike < 10 ? 4 : 2 });
+    const el = document.createElement('div'); el.className = 'goal ' + (up ? 'ok' : 'bad');
+    el.textContent = (up ? '▲ ' : '▼ ') + 'Precio ' + f(v.spot) + ' vs meta ' + f(v.strike) + ' (' + (up ? '+' : '−') + f(Math.abs(d)) + ', ' + (up ? 'gana SÍ' : 'gana NO') + ')';
+    return el;
+  }
+  // Gráfica SVG: línea verde = precio del SÍ, punteada azul = probabilidad del bot, gris = tu entrada
+  function sparkSvg(tk, poss) {
+    const h = hist[tk] || []; if (h.length < 2) return null;
+    const W = 300, H = 70, X = (m) => (Math.max(0, Math.min(15, m)) / 15) * W, Y = (p) => H - 4 - p * (H - 8);
+    const path = (i) => h.filter((r) => r[i] != null).map((r, j) => (j ? 'L' : 'M') + X(r[0]).toFixed(1) + ' ' + Y(r[i]).toFixed(1)).join('');
+    let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" class="spark" role="img" aria-label="Precio del SÍ durante la ventana">';
+    s += '<line x1="0" x2="' + W + '" y1="' + Y(0.5) + '" y2="' + Y(0.5) + '" class="g50"/>';
+    poss.forEach((p) => { const e = p.side === 'yes' ? p.price : 1 - p.price; s += '<line x1="0" x2="' + W + '" y1="' + Y(e).toFixed(1) + '" y2="' + Y(e).toFixed(1) + '" class="gin"/>'; });
+    s += '<path d="' + path(2) + '" class="gpm"/><path d="' + path(1) + '" class="gys"/>';
+    const last = h[h.length - 1]; s += '<circle cx="' + X(last[0]).toFixed(1) + '" cy="' + Y(last[1]).toFixed(1) + '" r="3" class="gdot"/></svg>';
+    const box = document.createElement('div'); box.className = 'sparkbox';
+    box.innerHTML = s + '<div class="lab"><span>min 0</span><span><i class="k ys"></i>SÍ <i class="k pm"></i>bot <i class="k in"></i>tu entrada</span><span>15</span></div>';
+    return box;
   }
 
   // ---------- UI ----------
@@ -336,7 +379,13 @@
       const b = document.createElement('b'); b.textContent = a.sym + (v.spot ? ' $' + v.spot.toLocaleString(undefined, { maximumFractionDigits: 4 }) : '');
       const g = document.createElement('span'); g.className = 'tag ' + tag; g.textContent = tt; top.appendChild(b); top.appendChild(g);
       const d = document.createElement('div'); d.className = 'mut'; d.style.fontSize = '13px'; d.textContent = line;
-      c.appendChild(top); c.appendChild(d); el.appendChild(c);
+      c.appendChild(top); c.appendChild(d);
+      if (!v.err && v.tk) {
+        const gl = goalLine(v); if (gl) c.appendChild(gl);
+        const yb = yesNoBar(v); if (yb) c.appendChild(yb);
+        if (pos) { const sp = sparkSvg(v.tk, poss.filter((p) => p.ticker === v.tk)); if (sp) c.appendChild(sp); }
+      }
+      el.appendChild(c);
     });
   }
   function chips() {
