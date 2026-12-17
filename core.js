@@ -108,6 +108,7 @@
     if (state.openPositions >= cfg.maxPositions) return { action: 'skip', reason: 'Demasiadas posiciones abiertas', edge: e };
     if (state.tradesToday >= cfg.maxTradesPerDay) return { action: 'skip', reason: 'Límite de operaciones del día', edge: e };
     if (state.lossStreak >= cfg.maxLossStreak) return { action: 'skip', reason: 'Racha de pérdidas', edge: e };
+    if (state.windowBlock) return { action: 'skip', reason: state.windowBlock, edge: e };
     if (state.alreadyInWindow) return { action: 'skip', reason: 'Ya operaste esta ventana', edge: e };
     const n = Core.size({ p: e.p, price: e.price, balance, kellyFraction: cfg.kelly, maxContracts: cfg.maxContracts, maxDollars: Math.min(cfg.maxPerTrade, cfg.maxExposure - state.exposure) });
     if (n < 1) return { action: 'skip', reason: 'Tamaño calculado = 0', edge: e };
@@ -191,6 +192,7 @@
     minEdge: 0.05, minConfidence: 0.3, minPrice: 0.25, maxPrice: 0.60,
     kelly: 0.2, maxContracts: 10, maxPerTrade: 5, maxExposure: 20,
     maxDailyLoss: 10, maxPositions: 3, stopLossOn: false, stopLossPct: 30, maxTradesPerDay: 20, maxLossStreak: 4, minBalance: 5,
+    maxPerWindow: 3, cooldownSec: 90,
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = Core; else root.Core = Core;
