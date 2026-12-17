@@ -90,12 +90,41 @@
     const j = await kreq('GET', '/trade-api/v2/portfolio/balance', null, true);
     return (j.balance || 0) / 100;
   }
+  // Precios de 1 minuto: Coinbase primero; si el teléfono no llega, prueba Kraken, Binance US y Bitstamp
+  const lastSrc = {};
+  const SOURCES = {
+    Coinbase: async (a) => {
+      const r = await fetch('https://api.exchange.coinbase.com/products/' + a.cb + '/candles?granularity=60'); if (!r.ok) throw new Error(r.status);
+      return (await r.json()).map((x) => [x[0], x[4]]);
+    },
+    Kraken: async (a) => {
+      const pair = (a.sym === 'BTC' ? 'XBT' : a.sym === 'DOGE' ? 'XDG' : a.sym) + 'USD';
+      const r = await fetch('https://api.kraken.com/0/public/OHLC?pair=' + pair + '&interval=1'); if (!r.ok) throw new Error(r.status);
+      const j = await r.json(); if (j.error && j.error.length) throw new Error(j.error[0]);
+      const k = Object.keys(j.result).find((x) => x !== 'last'); return j.result[k].map((x) => [x[0], parseFloat(x[4])]);
+    },
+    'Binance US': async (a) => {
+      const r = await fetch('https://api.binance.us/api/v3/klines?symbol=' + a.sym + 'USDT&interval=1m&limit=60'); if (!r.ok) throw new Error(r.status);
+      return (await r.json()).map((x) => [Math.floor(x[0] / 1000), parseFloat(x[4])]);
+    },
+    Bitstamp: async (a) => {
+      const r = await fetch('https://www.bitstamp.net/api/v2/ohlc/' + a.sym.toLowerCase() + 'usd/?step=60&limit=60'); if (!r.ok) throw new Error(r.status);
+      return ((await r.json()).data.ohlc || []).map((x) => [Number(x.timestamp), parseFloat(x.close)]);
+    },
+  };
   async function getCloses(a) {
-    const r = await fetch('https://api.exchange.coinbase.com/products/' + a.cb + '/candles?granularity=60');
-    if (!r.ok) throw new Error('Coinbase no tiene ' + a.cb + ' (' + r.status + ')');
-    const c = (await r.json()).sort((x, y) => x[0] - y[0]);
-    if (c.length < 20) throw new Error('Pocos datos de ' + a.cb);
-    return { closes: c.slice(-40).map((x) => x[4]), t: c.slice(-40).map((x) => x[0]) };
+    const names = Object.keys(SOURCES), first = lastSrc[a.sym];
+    const order = first ? [first].concat(names.filter((n) => n !== first)) : names;
+    const fails = [];
+    for (const n of order) {
+      try {
+        const c = (await SOURCES[n](a)).filter((x) => isFinite(x[1]) && x[1] > 0).sort((x, y) => x[0] - y[0]);
+        if (c.length < 20) throw new Error('pocos datos');
+        if (lastSrc[a.sym] !== n) { if (n !== 'Coinbase') log('Precio de ' + a.sym + ' desde ' + n + ' (Coinbase no respondió).', 'warn'); lastSrc[a.sym] = n; }
+        const t = c.slice(-40); return { closes: t.map((x) => x[1]), t: t.map((x) => x[0]), src: n };
+      } catch (e) { fails.push(n + ': ' + (e.message || e)); }
+    }
+    throw new Error('Sin precio de ' + a.sym + ' (' + fails.join(' · ') + ')');
   }
 
   // ---------- Resolución y stop-loss ----------
@@ -151,10 +180,10 @@
     return '';
   }
   async function evalAsset(a, balance) {
-    const { closes } = await getCloses(a);
+    const { closes, src } = await getCloses(a);
     const f = Core.features(closes);
     const m = await getMarket(a);
-    const out = { sym: a.sym, spot: f.last, tk: m ? m.ticker : 'sin mercado abierto' };
+    const out = { sym: a.sym, spot: f.last, src, tk: m ? m.ticker : 'sin mercado abierto' };
     if (!m) return out;
     const strike = m.floor_strike != null ? Number(m.floor_strike) : (m.cap_strike != null ? Number(m.cap_strike) : NaN);
     const closeMs = new Date(m.close_time).getTime(), secsLeft = (closeMs - Date.now()) / 1000, minLeft = secsLeft / 60, elapsed = 15 - minLeft;
@@ -214,7 +243,7 @@
   function paint(balance) {
     const v = view_[view] || {};
     $('spot').textContent = view + (v.spot ? ' $' + v.spot.toLocaleString(undefined, { maximumFractionDigits: 4 }) : ' —');
-    $('tk').textContent = v.err ? 'error' : (v.tk || '—');
+    $('tk').textContent = v.err ? 'error' : (v.tk || '—') + (v.src ? ' · precio: ' + v.src : '');
     $('strike').textContent = v.strike != null ? (isNaN(v.strike) ? 'no disponible' : '$' + v.strike.toLocaleString(undefined, { maximumFractionDigits: 4 })) : '—';
     $('left').textContent = v.secsLeft != null ? Math.floor(v.secsLeft / 60) + ':' + String(Math.floor(v.secsLeft % 60)).padStart(2, '0') : '—';
     $('phase').textContent = v.phase || '—';
@@ -330,6 +359,16 @@
     if (c.minPrice >= c.maxPrice) { log('El precio mínimo debe ser menor que el máximo. No guardé.', 'bad'); return; }
     S.cfg = c; saveS(); loadForm(); show(0);
     log('Ajustes guardados. Hasta ' + c.maxPerWindow + ' compra(s) por ventana, espera ' + c.cooldownSec + ' s. Stop-loss: ' + (c.stopLossOn ? c.stopLossPct + '%' : 'apagado'));
+  };
+  $('diag').onclick = async () => {
+    const out = $('diagOut'); out.textContent = 'Probando…';
+    const cb = byS.BTC || ASSETS[0];
+    const tests = Object.keys(SOURCES).map((n) => [n, () => SOURCES[n](cb).then((c) => c.length + ' velas')]);
+    tests.push(['Kalshi directo', () => fetch(BASE.real + '/trade-api/v2/markets?series_ticker=KXBTC15M&limit=1').then((r) => { if (!r.ok) throw new Error(r.status); return 'OK'; })]);
+    if (S.proxy) tests.push(['Kalshi por proxy', () => fetch(S.proxy.replace(/\/$/, '') + '/trade-api/v2/markets?series_ticker=KXBTC15M&limit=1', { headers: { 'x-kalshi-env': 'real' } }).then((r) => { if (!r.ok) throw new Error(r.status); return 'OK'; })]);
+    const res = await Promise.all(tests.map(async ([n, f]) => { try { return '✅ ' + n + ': ' + (await f()); } catch (e) { return '❌ ' + n + ': ' + (e.message || e); } }));
+    const ua = navigator.userAgent, br = /SamsungBrowser/.test(ua) ? 'Samsung Internet' : /EdgA/.test(ua) ? 'Edge' : /Brave/.test(ua) || navigator.brave ? 'Brave' : /OPR|Opera/.test(ua) ? 'Opera' : /Firefox/.test(ua) ? 'Firefox' : /Chrome/.test(ua) ? 'Chrome' : 'otro';
+    out.textContent = res.join('\n') + '\nNavegador: ' + br + (window.matchMedia('(display-mode: standalone)').matches ? ' (app instalada)' : '') + ' · Proxy: ' + (S.proxy || 'vacío');
   };
   $('c_reset').onclick = () => { S.cfg = Object.assign({}, Core.defaults); saveS(); loadForm(); log('Valores de fábrica restaurados.', 'warn'); };
   ['demo', 'real'].forEach((env) => {
