@@ -610,10 +610,12 @@
   // ---------- Chat con el asistente (IA de Cloudflare, en tu Worker) ----------
   let chatHist = store.get('kbot.chat', []), chatBusy = false;
   const SUG = ['¿Por qué no ha comprado?', 'Explícame la última operación', '¿Qué estrategia va ganando en el laboratorio?', 'Propuesta: subir el precio máximo a 0.75. ¿Qué opinas?'];
+  // La IA escribe con asteriscos (Markdown): lo paso a viñetas simples para que se lea limpio
+  const limpio = (t) => String(t).replace(/\*\*(.+?)\*\*/g, '$1').replace(/ \*\s{2,}/g, '\n   • ').replace(/^\s*[*-]\s+/gm, '• ').replace(/^#+\s*/gm, '');
   function chatPaint(waiting) {
     const el = $('chatLog'); el.textContent = '';
     if (!chatHist.length) { const d = document.createElement('div'); d.className = 'msg a'; d.textContent = 'Hola 👋 Pregúntame lo que quieras sobre el bot: por qué hizo o no hizo una operación, cómo van los resultados o qué opino de un cambio que quieras probar.'; el.appendChild(d); }
-    chatHist.forEach((m) => { const d = document.createElement('div'); d.className = 'msg ' + (m.role === 'user' ? 'u' : m.err ? 'e' : 'a'); d.textContent = m.content; el.appendChild(d); });
+    chatHist.forEach((m) => { const d = document.createElement('div'); d.className = 'msg ' + (m.role === 'user' ? 'u' : m.err ? 'e' : 'a'); d.textContent = m.role === 'user' ? m.content : limpio(m.content); el.appendChild(d); });
     if (waiting) { const d = document.createElement('div'); d.className = 'msg a wait'; d.textContent = 'Pensando…'; el.appendChild(d); }
     el.scrollTop = el.scrollHeight;
     const sg = $('chatSug'); sg.textContent = '';
