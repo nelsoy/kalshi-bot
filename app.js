@@ -357,15 +357,17 @@
     const el = $('cards'); el.textContent = '';
     ASSETS.filter((a) => S.assets[a.sym]).forEach((a) => {
       const v = view_[a.sym] || {}, c = document.createElement('div'); c.className = 'card acard';
-      const poss = D.positions.filter((p) => !p.done && p.mode === S.mode && p.sym === a.sym), pos = poss[0];
+      // operaciones abiertas del celular + las de la nube (marcadas con ☁️)
+      const cposs = ((cloudState && cloudState.positions) || []).filter((p) => !p.done && p.sym === a.sym).map((p) => Object.assign({ cloud: true }, p));
+      const poss = D.positions.filter((p) => !p.done && p.mode === S.mode && p.sym === a.sym).concat(cposs), pos = poss[0];
       let tag = 't3', tt = 'SIN DATOS', line = v.err || 'Cargando…';
       if (v.err) { tag = 't4'; tt = 'ERROR'; }
       else if (pos) {
         const nTot = poss.reduce((s, p) => s + p.n, 0);
-        tag = 't2'; tt = 'COMPRÓ ×' + nTot + (poss.length > 1 ? ' (' + poss.length + ')' : '');
+        tag = 't2'; tt = (cposs.length ? '☁️ ' : '') + 'COMPRÓ ×' + nTot + (poss.length > 1 ? ' (' + poss.length + ')' : '');
         let pl = 0, known = false;
         poss.forEach((p) => { const bid = v.tk === p.ticker ? (p.side === 'yes' ? v.yesBid : v.noBid) : null; if (bid) { pl += (bid - p.price) * p.n; known = true; } });
-        line = poss.map((p) => p.side.toUpperCase() + ' ×' + p.n + ' a $' + p.price.toFixed(2)).join(' · ') + (known ? ' · ahora ' + (pl >= 0 ? '+' : '-') + '$' + Math.abs(pl).toFixed(2) : '');
+        line = poss.map((p) => (p.cloud ? '☁️ Nube ' + (p.mode || '').toUpperCase() + ': ' : '') + (p.side === 'yes' ? 'SÍ' : 'NO') + ' ×' + p.n + ' a $' + p.price.toFixed(2)).join(' · ') + (known ? ' · ahora ' + (pl >= 0 ? '+' : '-') + '$' + Math.abs(pl).toFixed(2) : '');
       } else if (v.dec) {
         line = v.dec; tag = v.dec.indexOf('COMPRAR') === 0 ? 't2' : (v.dec.indexOf('Fase') === 0 ? 't3' : 't1'); tt = v.dec.indexOf('COMPRAR') === 0 ? 'ENTRANDO' : (v.dec.indexOf('Fase') === 0 ? 'OBSERVANDO' : 'ESPERANDO');
       }
