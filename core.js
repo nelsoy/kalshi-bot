@@ -176,6 +176,15 @@
     { sym: 'HYPE', name: 'Hyperliquid', series: 'KXHYPE15M', cb: 'HYPE-USD' },
     { sym: 'ZEC', name: 'Zcash', series: 'KXZEC15M', cb: 'ZEC-USD' },
     { sym: 'NEAR', name: 'NEAR', series: 'KXNEAR15M', cb: 'NEAR-USD' },
+    // Materias primas de 15 min: Kalshi las liquida con el precio de Pyth (vela de 1 minuto)
+    { sym: 'ORO', name: 'Oro', series: 'KXGOLD15M', pyth: 'Metal.Index.1OZGOLD/USD' },
+    { sym: 'PLATA', name: 'Plata', series: 'KXSILVER15M', pyth: 'Metal.Index.SILVER/USD' },
+    { sym: 'PLATINO', name: 'Platino', series: 'KXPLATINUM15M', pyth: 'Metal.XPT/USD' },
+    { sym: 'PALADIO', name: 'Paladio', series: 'KXPALLADIUM15M', pyth: 'Metal.XPD/USD' },
+    { sym: 'WTI', name: 'Petróleo WTI', series: 'KXWTI15M', pyth: 'Commodities.Index.PYTHOIL/USD' },
+    { sym: 'BRENT', name: 'Petróleo Brent', series: 'KXBRENT15M', pyth: 'Commodities.Index.BRENT/USD' },
+    { sym: 'GAS', name: 'Gas natural', series: 'KXNATGAS15M', pyth: 'Commodities.Index.NATGAS/USD' },
+    { sym: 'CAFE', name: 'Café', series: 'KXCOFFEE15M', pyth: 'Commodities.Index.RCOFFEE/USc' },
   ];
 
   // Stop-loss opcional: sale si el bid de tu lado cae pct% bajo tu precio de entrada

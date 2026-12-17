@@ -126,7 +126,20 @@
       return ((await r.json()).data.ohlc || []).map((x) => [Number(x.timestamp), parseFloat(x.close)]);
     },
   };
+  // Materias primas: velas de 1 min de Pyth (la misma fuente con la que Kalshi liquida).
+  // Pyth no deja leerlo directo desde el navegador (CORS), así que va por tu proxy de Cloudflare.
+  async function getPyth(a) {
+    const to = Math.floor(Date.now() / 1000), q = '?symbol=' + encodeURIComponent(a.pyth) + '&resolution=1&from=' + (to - 5400) + '&to=' + to;
+    if (!S.proxy) throw new Error('Para materias primas pon tu Worker en Proxy (Ajustes)');
+    const r = await fetch(S.proxy.replace(/\/$/, '') + '/pyth/history' + q); if (!r.ok) throw new Error('Pyth ' + r.status + (r.status === 404 ? ' (actualiza tu proxy de Cloudflare)' : ''));
+    const j = await r.json(); if (j.s !== 'ok' || !j.c) throw new Error(j.s === 'no_data' ? 'mercado cerrado o sin datos' : (j.errmsg || j.s)); return j.t.map((t, i) => [t, j.c[i]]);
+  }
   async function getCloses(a) {
+    if (a.pyth) {
+      const c = (await getPyth(a)).filter((x) => isFinite(x[1]) && x[1] > 0).sort((x, y) => x[0] - y[0]);
+      if (c.length < 20) throw new Error('Sin precio de ' + a.sym + ' en Pyth (¿mercado cerrado?)');
+      const t = c.slice(-40); return { closes: t.map((x) => x[1]), t: t.map((x) => x[0]), src: 'Pyth' };
+    }
     const names = Object.keys(SOURCES), first = lastSrc[a.sym];
     const order = first ? [first].concat(names.filter((n) => n !== first)) : names;
     const fails = [];

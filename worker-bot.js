@@ -178,6 +178,15 @@
     { sym: 'HYPE', name: 'Hyperliquid', series: 'KXHYPE15M', cb: 'HYPE-USD' },
     { sym: 'ZEC', name: 'Zcash', series: 'KXZEC15M', cb: 'ZEC-USD' },
     { sym: 'NEAR', name: 'NEAR', series: 'KXNEAR15M', cb: 'NEAR-USD' },
+    // Materias primas de 15 min: Kalshi las liquida con el precio de Pyth (vela de 1 minuto)
+    { sym: 'ORO', name: 'Oro', series: 'KXGOLD15M', pyth: 'Metal.Index.1OZGOLD/USD' },
+    { sym: 'PLATA', name: 'Plata', series: 'KXSILVER15M', pyth: 'Metal.Index.SILVER/USD' },
+    { sym: 'PLATINO', name: 'Platino', series: 'KXPLATINUM15M', pyth: 'Metal.XPT/USD' },
+    { sym: 'PALADIO', name: 'Paladio', series: 'KXPALLADIUM15M', pyth: 'Metal.XPD/USD' },
+    { sym: 'WTI', name: 'Petróleo WTI', series: 'KXWTI15M', pyth: 'Commodities.Index.PYTHOIL/USD' },
+    { sym: 'BRENT', name: 'Petróleo Brent', series: 'KXBRENT15M', pyth: 'Commodities.Index.BRENT/USD' },
+    { sym: 'GAS', name: 'Gas natural', series: 'KXNATGAS15M', pyth: 'Commodities.Index.NATGAS/USD' },
+    { sym: 'CAFE', name: 'Café', series: 'KXCOFFEE15M', pyth: 'Commodities.Index.RCOFFEE/USc' },
   ];
 
   // Stop-loss opcional: sale si el bid de tu lado cae pct% bajo tu precio de entrada
@@ -294,7 +303,18 @@ function makeBot(env, B) {
     'Binance US': async (a) => { const r = await fetch('https://api.binance.us/api/v3/klines?symbol=' + a.sym + 'USDT&interval=1m&limit=60', UA); if (!r.ok) throw new Error(r.status); return (await r.json()).map((x) => [Math.floor(x[0] / 1000), parseFloat(x[4])]); },
     Bitstamp: async (a) => { const r = await fetch('https://www.bitstamp.net/api/v2/ohlc/' + a.sym.toLowerCase() + 'usd/?step=60&limit=60', UA); if (!r.ok) throw new Error(r.status); return ((await r.json()).data.ohlc || []).map((x) => [Number(x.timestamp), parseFloat(x.close)]); },
   };
+  async function getPyth(a) {
+    const to = Math.floor(Date.now() / 1000);
+    const r = await fetch('https://benchmarks.pyth.network/v1/shims/tradingview/history?symbol=' + encodeURIComponent(a.pyth) + '&resolution=1&from=' + (to - 5400) + '&to=' + to, UA);
+    if (!r.ok) throw new Error('Pyth ' + r.status);
+    const j = await r.json(); if (j.s !== 'ok' || !j.c) throw new Error(j.s === 'no_data' ? 'mercado cerrado o sin datos' : (j.errmsg || j.s)); return j.t.map((t, i) => [t, j.c[i]]);
+  }
   async function getCloses(a) {
+    if (a.pyth) {
+      const c = (await getPyth(a)).filter((x) => isFinite(x[1]) && x[1] > 0).sort((x, y) => x[0] - y[0]);
+      if (c.length < 20) throw new Error('Sin precio de ' + a.sym + ' en Pyth (¿mercado cerrado?)');
+      const t = c.slice(-40); return { closes: t.map((x) => x[1]), t: t.map((x) => x[0]), src: 'Pyth' };
+    }
     const fails = [];
     for (const n of Object.keys(SOURCES)) {
       try {
