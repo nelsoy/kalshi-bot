@@ -1,14 +1,15 @@
 (function () {
   const $ = (id) => document.getElementById(id);
   const ASSETS = Core.ASSETS, byS = {}; ASSETS.forEach((a) => (byS[a.sym] = a));
-  const BASE = { demo: 'https://external-api.demo.kalshi.co', real: 'https://external-api.kalshi.com' };
+  const BASE = { demo: 'https://external-api.demo.kalshi.co', real: 'https://api.elections.kalshi.com' }; // igual que proxy-worker.js
   const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} } };
 
-  let S = Object.assign({ mode: 'sim', keyId: '', pem: '', proxy: '', assets: { BTC: true, ETH: true }, cfg: {} }, store.get('kbot.settings', {}));
+  let S = Object.assign({ mode: 'sim', keyId: '', pem: '', proxy: '', assets: { BTC: true, ETH: true }, sound: true, vib: true, cfg: {} }, store.get('kbot.settings', {}));
   S.cfg = Object.assign({}, Core.defaults, S.cfg);
   if (S.mode === 'real') S.mode = 'sim'; // el modo real siempre se confirma de nuevo al abrir la app
   let D = store.get('kbot.data', { simBalance: 100, positions: [], day: '', dayPnl: {}, tradesToday: 0, lossStreak: 0, windows: {} });
   if (typeof D.dayPnl !== 'object') D.dayPnl = {};
+  let lastOk = 0, hiddenAt = 0, bgNote = '', audio = null;
   let view = 'BTC', running = false, busy = false, keyObj = null, lastErr = {}, wake = null, view_ = {};
   const today = () => new Date().toISOString().slice(0, 10);
   const save = () => store.set('kbot.data', D);
@@ -19,6 +20,19 @@
   const tag = () => (S.mode === 'sim' ? '[SIM] ' : S.mode === 'demo' ? '[DEMO] ' : '[REAL] ');
   const saveS = () => store.set('kbot.settings', Object.assign({}, S, { mode: S.mode === 'real' ? 'sim' : S.mode }));
 
+  function beep(freq, ms, delay) {
+    try {
+      if (!S.sound) return; audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      const t = audio.currentTime + (delay || 0), o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = freq; g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + ms / 1000);
+      o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + ms / 1000 + 0.02);
+    } catch (e) {}
+  }
+  function alertUser(kind) {
+    if (kind === 'buy') { beep(660, 140); beep(880, 140, 0.18); try { if (S.vib && navigator.vibrate) navigator.vibrate(120); } catch (e) {} }
+    else if (kind === 'win') { beep(784, 150); beep(988, 150, 0.2); beep(1175, 250, 0.4); try { if (S.vib && navigator.vibrate) navigator.vibrate([100, 60, 100, 60, 200]); } catch (e) {} }
+    else { beep(300, 450); beep(220, 500, 0.5); try { if (S.vib && navigator.vibrate) navigator.vibrate([400, 100, 400]); } catch (e) {} }
+  }
   function rollDay() { if (D.day !== today()) { D.day = today(); D.dayPnl = {}; D.tradesToday = 0; D.lossStreak = 0; D.windows = {}; save(); } }
 
   // ---------- Kalshi ----------
@@ -66,7 +80,7 @@
   function finish(p, pnl, why) {
     p.done = true; p.pnl = pnl; addPnl(pnl); D.lossStreak = pnl < 0 ? D.lossStreak + 1 : 0;
     if (p.mode === 'sim') D.simBalance += pnl;
-    log(tag() + why + ' ' + p.sym + ' ' + p.side.toUpperCase() + ' ' + money(pnl), pnl >= 0 ? 'ok' : 'bad'); save();
+    log(tag() + why + ' ' + p.sym + ' ' + p.side.toUpperCase() + ' ' + money(pnl), pnl >= 0 ? 'ok' : 'bad'); alertUser(pnl >= 0 ? 'win' : 'loss'); save();
   }
   async function manage() {
     const mine = D.positions.filter((p) => !p.done && p.mode === S.mode);
@@ -112,7 +126,7 @@
     const strike = m.floor_strike != null ? Number(m.floor_strike) : (m.cap_strike != null ? Number(m.cap_strike) : NaN);
     const closeMs = new Date(m.close_time).getTime(), secsLeft = (closeMs - Date.now()) / 1000, minLeft = secsLeft / 60, elapsed = 15 - minLeft;
     const yesAsk = px(m, 'yes_ask'), noAsk = px(m, 'no_ask');
-    Object.assign(out, { strike, secsLeft, phase: Core.phase(elapsed).name, yesAsk, noAsk });
+    Object.assign(out, { strike, secsLeft, elapsed, phase: Core.phase(elapsed).name, yesAsk, noAsk, yesBid: px(m, 'yes_bid'), noBid: px(m, 'no_bid') });
     if (isNaN(strike)) { out.dec = 'Sin strike: no opero'; return out; }
     const pr = Core.probYes(f, strike, minLeft); out.pm = pr.p;
     const open = D.positions.filter((p) => !p.done && p.mode === S.mode);
@@ -133,7 +147,7 @@
         try { view_[a.sym] = await evalAsset(a, balance); lastErr[a.sym] = ''; } catch (e) { note(a.sym, e.message); view_[a.sym] = { sym: a.sym, err: e.message }; }
       }
       await manage();
-      paint(balance);
+      lastOk = Date.now(); paint(balance);
     } finally { busy = false; }
   }
   async function place(a, m, d, strike, closeMs) {
@@ -146,10 +160,18 @@
         const j = await kreq('POST', '/trade-api/v2/portfolio/orders', body, true);
         const o = j.order || {}; pos.orderId = o.order_id;
         const filled = o.fill_count != null ? o.fill_count : (o.fill_count_fp != null ? parseFloat(o.fill_count_fp) : null);
-        if (filled === 0) { log(tag() + 'Orden enviada sin llenar aún (' + (o.status || '?') + '). Revísala en Kalshi.', 'warn'); }
+        // Si no se llenó completa, cancela el resto (DELETE, permitido por el proxy nuevo)
+        if (filled != null && filled < d.contracts && pos.orderId && o.status !== 'executed') {
+          try {
+            await kreq('DELETE', '/trade-api/v2/portfolio/orders/' + pos.orderId, null, true);
+            log(tag() + 'Cancelé lo no llenado (' + (d.contracts - filled) + ' de ' + d.contracts + ').', 'warn');
+          } catch (ce) { log(tag() + 'No pude cancelar el resto: ' + ce.message + '. Revísala en Kalshi.', 'bad'); }
+        }
+        if (filled === 0) { log(tag() + 'La orden no se llenó; no abrí posición.', 'warn'); save(); return; }
         if (filled != null && filled > 0) pos.n = filled;
       }
       D.positions.push(pos); D.tradesToday++; save();
+      alertUser('buy');
       log(tag() + 'Compra ' + a.sym + ' ' + d.side.toUpperCase() + ' x' + pos.n + ' @ ' + d.price.toFixed(2) + ' (' + d.reason + ')', 'ok');
     } catch (e) { log('Orden falló: ' + e.message, 'bad'); save(); }
   }
@@ -169,6 +191,47 @@
     $('bal').textContent = money(balance);
     const p = pnlToday(); $('pnl').textContent = money(p); $('pnl').className = p < 0 ? 'bad' : 'ok';
     $('pos').textContent = D.positions.filter((x) => !x.done && x.mode === S.mode).length; $('nt').textContent = D.tradesToday;
+    cardsPaint(); paintLive();
+  }
+  const FASES = [[7, 'Observación'], [9, 'Confirmación'], [12, 'Activa'], [14, 'Tardía'], [15, 'Final']];
+  function paintLive() {
+    const st = $('status'), ago = lastOk ? Math.round((Date.now() - lastOk) / 1000) : null;
+    const errs = ASSETS.filter((a) => (S.assets[a.sym] || a.sym === view) && view_[a.sym] && view_[a.sym].err);
+    const on = ASSETS.filter((a) => S.assets[a.sym]).map((a) => a.sym).join(', ') || 'ningún activo';
+    let cls, t, sub;
+    if (ago != null && ago > 20) { cls = 'err'; t = 'SIN REVISAR'; sub = 'Hace ' + ago + ' s que no reviso. ' + (document.visibilityState === 'hidden' ? 'La app está en segundo plano.' : 'Revisa tu internet.') + bgNote; }
+    else if (errs.length && errs.length === ASSETS.filter((a) => S.assets[a.sym] || a.sym === view).length) { cls = 'err'; t = 'ERROR'; sub = errs[0].sym + ': ' + errs[0].err.slice(0, 90); }
+    else if (running) { cls = 'run'; t = 'TRABAJANDO'; sub = 'Buscando entrada en ' + on + (ago != null ? ' · revisó hace ' + ago + ' s' : '') + bgNote; }
+    else { cls = 'pause'; t = 'PAUSADO'; sub = 'Solo observo, no opero' + (ago != null ? ' · revisó hace ' + ago + ' s' : ''); }
+    st.className = 'status ' + cls; $('stTxt').textContent = t; $('stSub').textContent = sub;
+    const v = view_[view] || {}; $('wsym').textContent = view;
+    if (v.secsLeft != null) {
+      const el = Math.max(0, Math.min(15, v.elapsed)); $('wmark').style.left = 'calc(' + (el / 15 * 100) + '% - 1px)';
+      const s = Math.max(0, Math.floor(v.secsLeft - (Date.now() - lastOk) / 1000)); $('wleft').textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') + ' restantes · ' + v.phase;
+      const w = 9 - el - (Date.now() - lastOk) / 60000; const ph = Core.phase(el);
+      $('wenter').textContent = ph.trade ? 'Ahora (fase ' + ph.name.toLowerCase() + ')' : (w > 0 ? Math.floor(w) + ':' + String(Math.floor((w % 1) * 60)).padStart(2, '0') : 'próxima ventana');
+    }
+  }
+  function cardsPaint() {
+    const el = $('cards'); el.textContent = '';
+    ASSETS.filter((a) => S.assets[a.sym]).forEach((a) => {
+      const v = view_[a.sym] || {}, c = document.createElement('div'); c.className = 'card acard';
+      const pos = D.positions.find((p) => !p.done && p.mode === S.mode && p.sym === a.sym);
+      let tag = 't3', tt = 'SIN DATOS', line = v.err || 'Cargando…';
+      if (v.err) { tag = 't4'; tt = 'ERROR'; }
+      else if (pos) {
+        tag = 't2'; tt = 'COMPRÓ ' + pos.side.toUpperCase() + ' ×' + pos.n;
+        const bid = v.tk === pos.ticker ? (pos.side === 'yes' ? v.yesBid : v.noBid) : null;
+        line = 'a $' + pos.price.toFixed(2) + (bid ? ' · ahora ' + ((bid - pos.price) * pos.n >= 0 ? '+' : '-') + '$' + Math.abs((bid - pos.price) * pos.n).toFixed(2) : '');
+      } else if (v.dec) {
+        line = v.dec; tag = v.dec.indexOf('COMPRAR') === 0 ? 't2' : (v.dec.indexOf('Fase') === 0 ? 't3' : 't1'); tt = v.dec.indexOf('COMPRAR') === 0 ? 'ENTRANDO' : (v.dec.indexOf('Fase') === 0 ? 'OBSERVANDO' : 'ESPERANDO');
+      }
+      const top = document.createElement('div'); top.className = 'a';
+      const b = document.createElement('b'); b.textContent = a.sym + (v.spot ? ' $' + v.spot.toLocaleString(undefined, { maximumFractionDigits: 4 }) : '');
+      const g = document.createElement('span'); g.className = 'tag ' + tag; g.textContent = tt; top.appendChild(b); top.appendChild(g);
+      const d = document.createElement('div'); d.className = 'mut'; d.style.fontSize = '13px'; d.textContent = line;
+      c.appendChild(top); c.appendChild(d); el.appendChild(c);
+    });
   }
   function chips() {
     const el = $('chips'); el.textContent = '';
@@ -199,10 +262,11 @@
   $('edgeTop').onchange = () => { S.cfg.minEdge = Number($('edgeTop').value) / 100; saveS(); log('Ventaja mínima: ' + $('edgeTop').value + '%'); };
 
   function loadForm() {
-    $('keyId').value = S.keyId; $('pem').value = S.pem; $('proxy').value = S.proxy; $('edgeTop').value = String(Math.round(S.cfg.minEdge * 100));
+    $('s_sound').value = S.sound ? '1' : '0'; $('s_vib').value = S.vib ? '1' : '0'; $('keyId').value = S.keyId; $('pem').value = S.pem; $('proxy').value = S.proxy; $('edgeTop').value = String(Math.round(S.cfg.minEdge * 100));
     const c = S.cfg; ['maxPerTrade', 'maxExposure', 'maxDailyLoss', 'maxContracts', 'maxTradesPerDay', 'stopLossPct'].forEach((k) => ($('c_' + k).value = c[k])); $('c_stopLossOn').value = c.stopLossOn ? '1' : '0';
   }
   $('save').onclick = () => {
+    S.sound = $('s_sound').value === '1'; S.vib = $('s_vib').value === '1'; if (S.sound) beep(880, 120); try { if (S.vib && navigator.vibrate) navigator.vibrate(80); } catch (e) {}
     S.keyId = $('keyId').value.trim(); S.pem = $('pem').value.trim(); S.proxy = $('proxy').value.trim(); keyObj = null;
     const g = (k) => Number($('c_' + k).value);
     S.cfg = Object.assign({}, S.cfg, { maxPerTrade: g('maxPerTrade'), maxExposure: Math.min(g('maxExposure'), 100), maxDailyLoss: g('maxDailyLoss'), maxContracts: g('maxContracts'), maxTradesPerDay: g('maxTradesPerDay'), stopLossOn: $('c_stopLossOn').value === '1', stopLossPct: g('stopLossPct') });
@@ -214,13 +278,17 @@
     if (running) { stopBot('Bot en pausa (solo observa).'); return; }
     if (S.mode !== 'sim' && (!S.keyId || !S.pem)) { log('Falta Key ID y llave privada en Ajustes.', 'bad'); show(1); return; }
     if (!Object.keys(S.assets).some((k) => S.assets[k])) { log('Marca al menos un activo (casilla).', 'warn'); return; }
-    running = true; $('start').textContent = 'Pausar bot'; log(tag() + 'Bot iniciado. Mantén la app abierta con la pantalla encendida.', 'ok');
+    running = true; $('start').textContent = 'Pausar bot'; beep(660, 100); try { if (S.vib && navigator.vibrate) navigator.vibrate(60); } catch (e) {} paintLive(); log(tag() + 'Bot iniciado. Mantén la app abierta con la pantalla encendida.', 'ok');
     try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) { log('No pude mantener la pantalla encendida: actívalo tú en Android.', 'warn'); }
   };
-  document.addEventListener('visibilitychange', async () => { if (running && document.visibilityState === 'visible' && navigator.wakeLock) { try { wake = await navigator.wakeLock.request('screen'); } catch (e) {} tick(); } });
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+    if (running && hiddenAt && Date.now() - hiddenAt > 15000) { const s = Math.round((Date.now() - hiddenAt) / 1000); bgNote = ' · estuvo fuera de pantalla ' + s + ' s'; log('La app estuvo en segundo plano ' + s + ' s: el bot no revisó en ese tiempo.', 'warn'); alertUser('loss'); setTimeout(() => { bgNote = ''; }, 60000); }
+    hiddenAt = 0;
+    if (running && document.visibilityState === 'visible' && navigator.wakeLock) { try { wake = await navigator.wakeLock.request('screen'); } catch (e) {} tick(); } });
   $('kill').onclick = () => stopBot('PARADO. No se enviarán más órdenes.');
 
   loadForm(); chips(); paintMode(); rollDay(); show(0);
   log('Listo. Cuenta ' + S.mode + '. Solo opera tras pulsar Iniciar.');
-  tick(); setInterval(tick, 6000);
+  tick(); setInterval(tick, 6000); setInterval(paintLive, 1000);
 })();
