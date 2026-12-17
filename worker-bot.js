@@ -1,0 +1,451 @@
+// Kalshi Bot 15m — bot en la nube para Cloudflare Workers. Pega TODO este archivo en el editor del Worker.
+// Generado a partir de core.js + worker-src.js
+// Lógica pura del bot (sin DOM). Funciona en navegador y en Node para pruebas.
+(function (root) {
+  const Core = {};
+
+  Core.normCdf = function (x) {
+    // Aproximación de Abramowitz-Stegun
+    const t = 1 / (1 + 0.2316419 * Math.abs(x));
+    const d = 0.3989423 * Math.exp(-x * x / 2);
+    const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+    return x > 0 ? 1 - p : p;
+  };
+
+  Core.rsi = function (closes, n = 14) {
+    if (closes.length < n + 1) return 50;
+    let g = 0, l = 0;
+    for (let i = closes.length - n; i < closes.length; i++) {
+      const d = closes[i] - closes[i - 1];
+      if (d > 0) g += d; else l -= d;
+    }
+    if (l === 0) return 100;
+    const rs = g / l;
+    return 100 - 100 / (1 + rs);
+  };
+
+  // closes: cierres de 1 minuto, el más reciente al final
+  Core.features = function (closes) {
+    const n = closes.length;
+    const last = closes[n - 1];
+    const mom = (k) => (n > k ? (last / closes[n - 1 - k] - 1) : 0);
+    const rets = [];
+    for (let i = Math.max(1, n - 30); i < n; i++) rets.push(Math.log(closes[i] / closes[i - 1]));
+    const mean = rets.reduce((a, b) => a + b, 0) / (rets.length || 1);
+    const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / (rets.length || 1);
+    return {
+      last,
+      mom1: mom(1), mom3: mom(3), mom5: mom(5), mom10: mom(10),
+      rsi: Core.rsi(closes, 14),
+      sigmaPerMin: Math.max(Math.sqrt(variance), 1e-5),
+    };
+  };
+
+  // Probabilidad de que el precio al cierre quede por ENCIMA del strike (contrato SÍ)
+  Core.probYes = function (f, strike, minutesLeft) {
+    const m = Math.max(minutesLeft, 0.25);
+    const sd = f.sigmaPerMin * Math.sqrt(m);
+    const dist = Math.log(f.last / strike);
+    // pequeña inclinación por momentum (máx ±0.5 desviaciones) y RSI extremo (contrarian leve)
+    let tilt = 0;
+    tilt += Math.max(-0.4, Math.min(0.4, (f.mom3 / (f.sigmaPerMin * Math.sqrt(3))) * 0.15));
+    if (f.rsi > 80) tilt -= 0.1;
+    if (f.rsi < 20) tilt += 0.1;
+    const z = dist / sd + tilt;
+    const p = Core.normCdf(z);
+    const pc = Math.min(0.97, Math.max(0.03, p));
+    return { p: pc, z, confidence: Math.min(1, Math.abs(pc - 0.5) * 2) };
+  };
+
+  // Comisión aproximada de Kalshi para quien toma liquidez: 0.07 * C * P * (1-P), redondeo hacia arriba al centavo
+  Core.fee = function (price, contracts) {
+    return Math.ceil(0.07 * contracts * price * (1 - price) * 100 - 1e-9) / 100;
+  };
+
+  // Elige lado y calcula ventaja neta. yesAsk/noAsk en dólares (0-1)
+  Core.edge = function (pYes, yesAsk, noAsk) {
+    const feeY = Core.fee(yesAsk, 1), feeN = Core.fee(noAsk, 1);
+    const eYes = pYes - yesAsk - feeY;
+    const eNo = (1 - pYes) - noAsk - feeN;
+    return eYes >= eNo
+      ? { side: 'yes', price: yesAsk, p: pYes, net: eYes }
+      : { side: 'no', price: noAsk, p: 1 - pYes, net: eNo };
+  };
+
+  // Kelly fraccionado. Devuelve número de contratos.
+  Core.size = function ({ p, price, balance, kellyFraction = 0.2, maxContracts = 10, maxDollars = 5 }) {
+    const f = (p - price) / (1 - price);
+    if (!(f > 0)) return 0;
+    const dollars = Math.min(balance * f * kellyFraction, maxDollars);
+    const n = Math.floor(dollars / price);
+    return Math.max(0, Math.min(n, maxContracts));
+  };
+
+  // Fases dentro de la ventana de 15 minutos
+  Core.phase = function (elapsedMin) {
+    if (elapsedMin < 7) return { name: 'Observación', trade: false, mult: 1 };
+    if (elapsedMin < 9) return { name: 'Confirmación', trade: false, mult: 1 };
+    if (elapsedMin < 12) return { name: 'Activa', trade: true, mult: 1 };
+    if (elapsedMin < 14) return { name: 'Tardía', trade: true, mult: 1.3 };
+    return { name: 'Final', trade: false, mult: 1 };
+  };
+
+  // Decisión completa. Devuelve {action:'buy'|'skip', reason, ...}
+  Core.decide = function (ctx, cfg) {
+    const { pYes, confidence, yesAsk, noAsk, elapsedMin, secsLeft, state, balance } = ctx;
+    const ph = Core.phase(elapsedMin);
+    if (!ph.trade) return { action: 'skip', reason: 'Fase ' + ph.name + ': sin entradas' };
+    if (secsLeft <= 60) return { action: 'skip', reason: 'Menos de 60 s para cerrar' };
+    if (confidence < cfg.minConfidence) return { action: 'skip', reason: 'Confianza baja (' + (confidence * 100).toFixed(0) + '%)' };
+    if (!(yesAsk > 0 && noAsk > 0)) return { action: 'skip', reason: 'Sin precios en Kalshi' };
+    const e = Core.edge(pYes, yesAsk, noAsk);
+    const need = cfg.minEdge * ph.mult;
+    if (e.net < need) return { action: 'skip', reason: 'Ventaja ' + (e.net * 100).toFixed(1) + '% < ' + (need * 100).toFixed(1) + '%', edge: e };
+    if (e.price < cfg.minPrice) return { action: 'skip', reason: 'Precio muy bajo (' + e.price.toFixed(2) + ')', edge: e };
+    if (e.price > cfg.maxPrice) return { action: 'skip', reason: 'Precio muy alto (' + e.price.toFixed(2) + ')', edge: e };
+    // chequeos de riesgo
+    if (balance < cfg.minBalance) return { action: 'skip', reason: 'Saldo bajo el mínimo', edge: e };
+    if (state.dayPnl <= -cfg.maxDailyLoss) return { action: 'skip', reason: 'Pérdida diaria máxima alcanzada', edge: e };
+    if (state.exposure >= cfg.maxExposure) return { action: 'skip', reason: 'Exposición máxima', edge: e };
+    if (state.openPositions >= cfg.maxPositions) return { action: 'skip', reason: 'Demasiadas posiciones abiertas', edge: e };
+    if (state.tradesToday >= cfg.maxTradesPerDay) return { action: 'skip', reason: 'Límite de operaciones del día', edge: e };
+    if (state.lossStreak >= cfg.maxLossStreak) return { action: 'skip', reason: 'Racha de pérdidas', edge: e };
+    if (state.windowBlock) return { action: 'skip', reason: state.windowBlock, edge: e };
+    if (state.alreadyInWindow) return { action: 'skip', reason: 'Ya operaste esta ventana', edge: e };
+    const n = Core.size({ p: e.p, price: e.price, balance, kellyFraction: cfg.kelly, maxContracts: cfg.maxContracts, maxDollars: Math.min(cfg.maxPerTrade, cfg.maxExposure - state.exposure) });
+    if (n < 1) return { action: 'skip', reason: 'Tamaño calculado = 0', edge: e };
+    return { action: 'buy', side: e.side, price: e.price, contracts: n, edge: e, reason: 'Ventaja ' + (e.net * 100).toFixed(1) + '%' };
+  };
+
+  // ---------- Firma de Kalshi ----------
+  const b64 = (buf) => { let s = ''; new Uint8Array(buf).forEach((c) => (s += String.fromCharCode(c))); return (typeof btoa !== 'undefined' ? btoa(s) : Buffer.from(s, 'binary').toString('base64')); };
+  const unb64 = (s) => { const bin = typeof atob !== 'undefined' ? atob(s) : Buffer.from(s, 'base64').toString('binary'); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
+
+  function derLen(n) {
+    if (n < 128) return [n];
+    const b = []; while (n > 0) { b.unshift(n & 255); n >>= 8; }
+    return [0x80 | b.length, ...b];
+  }
+  // Envuelve una llave RSA PKCS#1 en PKCS#8 (WebCrypto solo importa PKCS#8)
+  Core.pkcs1ToPkcs8 = function (pkcs1) {
+    const algId = [0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00];
+    const oct = [0x04, ...derLen(pkcs1.length)];
+    const inner = [0x02, 0x01, 0x00, ...algId, ...oct];
+    const total = inner.length + pkcs1.length;
+    const out = new Uint8Array(1 + derLen(total).length + total);
+    let o = 0; out[o++] = 0x30; derLen(total).forEach((x) => (out[o++] = x));
+    inner.forEach((x) => (out[o++] = x)); out.set(pkcs1, o);
+    return out;
+  };
+
+  Core.importKey = async function (pem, subtle) {
+    subtle = subtle || (root.crypto && root.crypto.subtle);
+    const isPkcs1 = /BEGIN RSA PRIVATE KEY/.test(pem);
+    const body = pem.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+    let der = unb64(body);
+    if (isPkcs1) der = Core.pkcs1ToPkcs8(der);
+    try {
+      const key = await subtle.importKey('pkcs8', der, { name: 'RSA-PSS', hash: 'SHA-256' }, false, ['sign']);
+      return { key, type: 'rsa' };
+    } catch (e1) {
+      try {
+        const key = await subtle.importKey('pkcs8', der, { name: 'Ed25519' }, false, ['sign']);
+        return { key, type: 'ed25519' };
+      } catch (e2) {
+        throw new Error('No pude leer la llave privada (RSA o Ed25519 en formato PEM).');
+      }
+    }
+  };
+
+  // path SIN query. Devuelve headers de Kalshi.
+  Core.signHeaders = async function (k, keyId, method, path, subtle, nowMs) {
+    subtle = subtle || (root.crypto && root.crypto.subtle);
+    const ts = String(nowMs || Date.now());
+    const msg = new TextEncoder().encode(ts + method.toUpperCase() + path.split('?')[0]);
+    const sig = k.type === 'rsa'
+      ? await subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, k.key, msg)
+      : await subtle.sign({ name: 'Ed25519' }, k.key, msg);
+    return { 'KALSHI-ACCESS-KEY': keyId, 'KALSHI-ACCESS-TIMESTAMP': ts, 'KALSHI-ACCESS-SIGNATURE': b64(sig) };
+  };
+
+  Core.ASSETS = [
+    { sym: 'BTC', name: 'Bitcoin', series: 'KXBTC15M', cb: 'BTC-USD' },
+    { sym: 'ETH', name: 'Ethereum', series: 'KXETH15M', cb: 'ETH-USD' },
+    { sym: 'SOL', name: 'Solana', series: 'KXSOL15M', cb: 'SOL-USD' },
+    { sym: 'XRP', name: 'XRP', series: 'KXXRP15M', cb: 'XRP-USD' },
+    { sym: 'DOGE', name: 'Dogecoin', series: 'KXDOGE15M', cb: 'DOGE-USD' },
+    { sym: 'BNB', name: 'BNB', series: 'KXBNB15M', cb: 'BNB-USD' },
+    { sym: 'HYPE', name: 'Hyperliquid', series: 'KXHYPE15M', cb: 'HYPE-USD' },
+    { sym: 'ZEC', name: 'Zcash', series: 'KXZEC15M', cb: 'ZEC-USD' },
+    { sym: 'NEAR', name: 'NEAR', series: 'KXNEAR15M', cb: 'NEAR-USD' },
+  ];
+
+  // Stop-loss opcional: sale si el bid de tu lado cae pct% bajo tu precio de entrada
+  Core.stopHit = function (entry, bid, pct) {
+    if (!(pct > 0) || !(bid >= 0)) return false;
+    return bid <= entry * (1 - pct / 100) + 1e-9;
+  };
+  // P&L con comisión de entrada y de salida
+  Core.pnlExit = function (entry, exit, n) {
+    return (exit - entry) * n - Core.fee(entry, n) - Core.fee(exit, n);
+  };
+
+  Core.defaults = {
+    minEdge: 0.05, minConfidence: 0.3, minPrice: 0.25, maxPrice: 0.60,
+    kelly: 0.2, maxContracts: 10, maxPerTrade: 5, maxExposure: 20,
+    maxDailyLoss: 10, maxPositions: 3, stopLossOn: false, stopLossPct: 30, maxTradesPerDay: 20, maxLossStreak: 4, minBalance: 5,
+    maxPerWindow: 3, cooldownSec: 90,
+  };
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = Core; else root.Core = Core;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+
+// ===================== BOT EN LA NUBE (Cloudflare Worker) =====================
+// Corre cada minuto con un Cron Trigger, aunque el celular esté apagado.
+// Necesita en Cloudflare: KV con nombre de enlace BOT, y estos secretos:
+//   CONTROL_TOKEN (tu clave para controlar el bot desde la app)
+//   KALSHI_KEY_ID_DEMO / KALSHI_PRIVATE_KEY_DEMO   (opcionales, para Demo)
+//   KALSHI_KEY_ID_REAL / KALSHI_PRIVATE_KEY_REAL   (opcionales, para Real)
+//   ALLOW_REAL = "si" solo si aceptas que el bot de la nube use dinero real.
+const Core = globalThis.Core;
+const BASE = { demo: 'https://external-api.demo.kalshi.co', real: 'https://api.elections.kalshi.com' };
+const VERSION = 'nube-1';
+const money = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2);
+const today = () => new Date().toISOString().slice(0, 10);
+const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,x-token', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
+const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: Object.assign({ 'content-type': 'application/json' }, cors) });
+
+function defaults() {
+  return {
+    settings: { run: false, mode: 'sim', assets: { BTC: true, ETH: true }, cfg: Object.assign({}, Core.defaults) },
+    state: { simBalance: 100, positions: [], history: [], day: '', dayPnl: {}, dayWon: {}, dayLost: {}, nWon: {}, nLost: {}, tradesToday: 0, lossStreak: 0, windows: {}, log: [], lastRun: 0, lastErr: '', balance: null },
+  };
+}
+async function load(env) {
+  const d = defaults();
+  const s = (await env.BOT.get('settings', 'json')) || {};
+  const st = (await env.BOT.get('state', 'json')) || {};
+  const settings = Object.assign(d.settings, s); settings.cfg = Object.assign({}, Core.defaults, s.cfg || {});
+  return { settings, state: Object.assign(d.state, st) };
+}
+const saveAll = (env, B) => Promise.all([env.BOT.put('settings', JSON.stringify(B.settings)), env.BOT.put('state', JSON.stringify(B.state))]);
+
+function makeBot(env, B) {
+  const S = B.settings, D = B.state;
+  const mode = () => (S.mode === 'real' && env.ALLOW_REAL !== 'si' ? 'sim' : S.mode);
+  const envOf = () => (mode() === 'real' ? 'real' : 'demo');
+  const pubEnv = () => (mode() === 'demo' ? 'demo' : 'real');
+  const keyOf = (e) => ({ id: env['KALSHI_KEY_ID_' + e.toUpperCase()] || '', pem: env['KALSHI_PRIVATE_KEY_' + e.toUpperCase()] || '' });
+  const keyObj = {};
+  const log = (t, cls) => { D.log.unshift({ t: Date.now(), m: '[' + mode().toUpperCase() + '] ' + t, c: cls || '' }); if (D.log.length > 80) D.log.length = 80; };
+  const pnlToday = () => D.dayPnl[mode()] || 0;
+  function addPnl(x) {
+    const m = mode(); D.dayPnl[m] = pnlToday() + x;
+    const k = x >= 0 ? 'dayWon' : 'dayLost', n = x >= 0 ? 'nWon' : 'nLost';
+    D[k][m] = (D[k][m] || 0) + Math.abs(x); D[n][m] = (D[n][m] || 0) + 1;
+  }
+  function rollDay() { if (D.day !== today()) { D.day = today(); D.dayPnl = {}; D.dayWon = {}; D.dayLost = {}; D.nWon = {}; D.nLost = {}; D.tradesToday = 0; D.lossStreak = 0; D.windows = {}; } }
+
+  async function kreq(method, path, body, signed) {
+    const e = envOf(), headers = { 'Content-Type': 'application/json', 'User-Agent': 'kalshi-bot-nube/1.0', Accept: 'application/json' };
+    if (signed) {
+      const k = keyOf(e);
+      if (!k.id || !k.pem) throw new Error('Falta la llave ' + e.toUpperCase() + ' en los secretos del Worker');
+      if (!keyObj[e]) keyObj[e] = await Core.importKey(k.pem.replace(/\\n/g, '\n'));
+      Object.assign(headers, await Core.signHeaders(keyObj[e], k.id, method, path));
+    }
+    const r = await fetch(BASE[e] + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    const txt = await r.text();
+    if (!r.ok) throw new Error('Kalshi ' + r.status + ': ' + txt.slice(0, 160));
+    return txt ? JSON.parse(txt) : {};
+  }
+  async function pub(path) {
+    const r = await fetch(BASE[pubEnv()] + path, { headers: { 'User-Agent': 'kalshi-bot-nube/1.0', Accept: 'application/json' } });
+    if (!r.ok) throw new Error('Kalshi ' + r.status); return r.json();
+  }
+  const px = (m, k) => { const d = m[k + '_dollars']; if (d != null && d !== '') return parseFloat(d); return m[k] != null ? m[k] / 100 : 0; };
+  async function getMarket(a) {
+    const j = await pub('/trade-api/v2/markets?series_ticker=' + a.series + '&status=open&limit=10');
+    const ms = (j.markets || []).filter((m) => new Date(m.close_time).getTime() > Date.now()).sort((x, y) => new Date(x.close_time) - new Date(y.close_time));
+    return ms[0] || null;
+  }
+  async function getBalance() {
+    if (mode() === 'sim') return D.simBalance;
+    const j = await kreq('GET', '/trade-api/v2/portfolio/balance', null, true); return (j.balance || 0) / 100;
+  }
+  const UA = { headers: { 'User-Agent': 'kalshi-bot-nube/1.0' } };
+  const SOURCES = {
+    Coinbase: async (a) => { const r = await fetch('https://api.exchange.coinbase.com/products/' + a.cb + '/candles?granularity=60', UA); if (!r.ok) throw new Error(r.status); return (await r.json()).map((x) => [x[0], x[4]]); },
+    Kraken: async (a) => { const pair = (a.sym === 'BTC' ? 'XBT' : a.sym === 'DOGE' ? 'XDG' : a.sym) + 'USD'; const r = await fetch('https://api.kraken.com/0/public/OHLC?pair=' + pair + '&interval=1', UA); if (!r.ok) throw new Error(r.status); const j = await r.json(); if (j.error && j.error.length) throw new Error(j.error[0]); const k = Object.keys(j.result).find((x) => x !== 'last'); return j.result[k].map((x) => [x[0], parseFloat(x[4])]); },
+    'Binance US': async (a) => { const r = await fetch('https://api.binance.us/api/v3/klines?symbol=' + a.sym + 'USDT&interval=1m&limit=60', UA); if (!r.ok) throw new Error(r.status); return (await r.json()).map((x) => [Math.floor(x[0] / 1000), parseFloat(x[4])]); },
+    Bitstamp: async (a) => { const r = await fetch('https://www.bitstamp.net/api/v2/ohlc/' + a.sym.toLowerCase() + 'usd/?step=60&limit=60', UA); if (!r.ok) throw new Error(r.status); return ((await r.json()).data.ohlc || []).map((x) => [Number(x.timestamp), parseFloat(x.close)]); },
+  };
+  async function getCloses(a) {
+    const fails = [];
+    for (const n of Object.keys(SOURCES)) {
+      try {
+        const c = (await SOURCES[n](a)).filter((x) => isFinite(x[1]) && x[1] > 0).sort((x, y) => x[0] - y[0]);
+        if (c.length < 20) throw new Error('pocos datos');
+        const t = c.slice(-40); return { closes: t.map((x) => x[1]), t: t.map((x) => x[0]), src: n };
+      } catch (e) { fails.push(n + ': ' + (e.message || e)); }
+    }
+    throw new Error('Sin precio de ' + a.sym + ' (' + fails.join(' · ') + ')');
+  }
+  function finish(p, pnl, why) {
+    D.history.unshift({ at: p.at || (p.closeMs - 900000), end: Date.now(), sym: p.sym, side: p.side, n: p.n, price: p.price, inv: +(p.n * p.price + Core.fee(p.price, p.n)).toFixed(2), pnl: +pnl.toFixed(2), why, mode: p.mode, ticker: p.ticker });
+    if (D.history.length > 1000) D.history.length = 1000;
+    p.done = true; p.pnl = pnl; addPnl(pnl); D.lossStreak = pnl < 0 ? D.lossStreak + 1 : 0;
+    if (p.mode === 'sim') D.simBalance += pnl;
+    log((pnl >= 0 ? 'GANÓ ' : 'PERDIÓ ') + (why === 'STOP-LOSS' ? '(stop-loss) ' : '') + p.sym + ' ' + p.side.toUpperCase() + ' ' + money(pnl), pnl >= 0 ? 'win' : 'loss');
+  }
+  async function manage() {
+    for (const p of D.positions.filter((x) => !x.done && x.mode === mode())) {
+      try {
+        const a = Core.ASSETS.find((x) => x.sym === p.sym);
+        if (Date.now() >= p.closeMs + 15000) {
+          let won = null;
+          if (p.mode === 'sim') {
+            const { closes, t } = await getCloses(a); let idx = -1; for (let i = 0; i < t.length; i++) if (t[i] * 1000 < p.closeMs) idx = i;
+            if (idx < 0) continue; const yes = closes[idx] >= p.strike; won = p.side === 'yes' ? yes : !yes;
+          } else {
+            const j = await pub('/trade-api/v2/markets/' + p.ticker); const res = j.market && j.market.result;
+            if (res !== 'yes' && res !== 'no') continue; won = p.side === res;
+          }
+          finish(p, Core.pnlExit(p.price, won ? 1 : 0, p.n) + (won ? Core.fee(1, p.n) : 0), won ? 'GANÓ' : 'PERDIÓ');
+        } else if (S.cfg.stopLossOn && Date.now() < p.closeMs - 20000) {
+          const j = await pub('/trade-api/v2/markets/' + p.ticker); const m = j.market || {};
+          const bid = px(m, p.side + '_bid');
+          if (bid > 0 && Core.stopHit(p.price, bid, S.cfg.stopLossPct)) {
+            if (p.mode !== 'sim') {
+              const body = { ticker: p.ticker, action: 'sell', side: p.side, count: p.n, type: 'limit', client_order_id: crypto.randomUUID() };
+              body[p.side + '_price'] = Math.max(1, Math.round(bid * 100) - 1);
+              await kreq('POST', '/trade-api/v2/portfolio/orders', body, true);
+            }
+            finish(p, Core.pnlExit(p.price, bid, p.n), 'STOP-LOSS');
+          }
+        }
+      } catch (e) { D.lastErr = 'manage: ' + e.message; }
+    }
+    D.positions = D.positions.filter((p) => !p.done || Date.now() - p.closeMs < 3600e3);
+    Object.keys(D.windows).forEach((k) => { const w = D.windows[k]; if ((typeof w === 'number' ? w : w.last) < Date.now() - 86400e3) delete D.windows[k]; });
+  }
+  const winOf = (tk) => { const w = D.windows[tk]; return typeof w === 'number' ? { n: 1, last: w } : (w || { n: 0, last: 0 }); };
+  function winBlock(tk) {
+    const w = winOf(tk), max = Math.max(1, Number(S.cfg.maxPerWindow) || 1), cd = Math.max(0, Number(S.cfg.cooldownSec) || 0);
+    if (w.n >= max) return 'Ya hizo ' + w.n + ' compra(s) en esta ventana (máx. ' + max + ')';
+    const wait = Math.ceil((w.last + cd * 1000 - Date.now()) / 1000);
+    if (w.n > 0 && wait > 0) return 'Espera ' + wait + ' s antes de otra compra';
+    return '';
+  }
+  async function place(a, m, d, strike, closeMs) {
+    const w0 = winOf(m.ticker); D.windows[m.ticker] = { n: w0.n + 1, last: Date.now() };
+    const pos = { sym: a.sym, ticker: m.ticker, side: d.side, price: d.price, n: d.contracts, strike, closeMs, mode: mode(), done: false, at: Date.now() };
+    if (mode() !== 'sim') {
+      const body = { ticker: m.ticker, action: 'buy', side: d.side, count: d.contracts, type: 'limit', client_order_id: crypto.randomUUID() };
+      body[d.side + '_price'] = Math.round(d.price * 100);
+      const j = await kreq('POST', '/trade-api/v2/portfolio/orders', body, true);
+      const o = j.order || {}; pos.orderId = o.order_id;
+      const filled = o.fill_count != null ? o.fill_count : (o.fill_count_fp != null ? parseFloat(o.fill_count_fp) : null);
+      if (filled != null && filled < d.contracts && pos.orderId && o.status !== 'executed') {
+        try { await kreq('DELETE', '/trade-api/v2/portfolio/orders/' + pos.orderId, null, true); log('Cancelé lo no llenado (' + (d.contracts - filled) + ' de ' + d.contracts + ').', 'warn'); } catch (ce) { log('No pude cancelar el resto: ' + ce.message, 'loss'); }
+      }
+      if (filled === 0) { log('La orden de ' + a.sym + ' no se llenó; no abrí posición.', 'warn'); return; }
+      if (filled != null && filled > 0) pos.n = filled;
+    }
+    D.positions.push(pos); D.tradesToday++;
+    log('COMPRÓ ' + a.sym + ' ' + d.side.toUpperCase() + ' ×' + pos.n + ' a $' + d.price.toFixed(2) + ' (' + d.reason + ')', 'buy');
+  }
+  async function evalAsset(a, balance) {
+    const { closes, src } = await getCloses(a);
+    const f = Core.features(closes);
+    const m = await getMarket(a);
+    const out = { sym: a.sym, spot: f.last, src, tk: m ? m.ticker : null };
+    if (!m) { out.dec = 'Sin mercado abierto'; return out; }
+    const strike = m.floor_strike != null ? Number(m.floor_strike) : (m.cap_strike != null ? Number(m.cap_strike) : NaN);
+    const closeMs = new Date(m.close_time).getTime(), secsLeft = (closeMs - Date.now()) / 1000, minLeft = secsLeft / 60, elapsed = 15 - minLeft;
+    const yesAsk = px(m, 'yes_ask'), noAsk = px(m, 'no_ask');
+    if (isNaN(strike)) { out.dec = 'Sin strike todavía'; return out; }
+    const pr = Core.probYes(f, strike, minLeft);
+    const open = D.positions.filter((p) => !p.done && p.mode === mode());
+    const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: D.tradesToday, lossStreak: D.lossStreak, windowBlock: winBlock(m.ticker) };
+    const d = Core.decide({ pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft, state, balance }, S.cfg);
+    Object.assign(out, { strike, secsLeft: Math.round(secsLeft), pYes: +pr.p.toFixed(3), yesAsk, noAsk, dec: d.action === 'buy' ? 'COMPRAR ' + d.side.toUpperCase() + ' ×' + d.contracts : d.reason });
+    if (S.run && S.assets[a.sym] && d.action === 'buy') await place(a, m, d, strike, closeMs);
+    return out;
+  }
+  async function tick() {
+    rollDay();
+    let balance = 0;
+    try { balance = await getBalance(); D.balance = balance; } catch (e) { D.lastErr = 'saldo: ' + e.message; }
+    D.view = {};
+    for (const a of Core.ASSETS.filter((x) => S.assets[x.sym])) {
+      try { D.view[a.sym] = await evalAsset(a, balance); } catch (e) { D.view[a.sym] = { sym: a.sym, err: String(e.message || e).slice(0, 200) }; }
+    }
+    await manage();
+    D.lastRun = Date.now(); D.mode = mode();
+  }
+  return { tick, mode, getBalance };
+}
+
+async function authed(req, env) {
+  const t = req.headers.get('x-token') || '';
+  return env.CONTROL_TOKEN && t && t === env.CONTROL_TOKEN;
+}
+function summary(env, B) {
+  const S = B.settings, D = B.state, m = S.mode === 'real' && env.ALLOW_REAL !== 'si' ? 'sim' : S.mode;
+  return {
+    version: VERSION, run: S.run, mode: m, assets: S.assets, cfg: S.cfg, allowReal: env.ALLOW_REAL === 'si',
+    hasKeys: { demo: !!(env.KALSHI_KEY_ID_DEMO && env.KALSHI_PRIVATE_KEY_DEMO), real: !!(env.KALSHI_KEY_ID_REAL && env.KALSHI_PRIVATE_KEY_REAL) },
+    lastRun: D.lastRun, lastErr: D.lastErr, balance: m === 'sim' ? D.simBalance : D.balance,
+    today: { pnl: D.dayPnl[m] || 0, won: D.dayWon[m] || 0, lost: D.dayLost[m] || 0, nWon: D.nWon[m] || 0, nLost: D.nLost[m] || 0, trades: D.tradesToday },
+    positions: D.positions.filter((p) => !p.done), history: D.history.slice(0, 300), log: D.log.slice(0, 40), view: D.view || {},
+  };
+}
+
+export default {
+  async scheduled(event, env, ctx) {
+    if (!env.BOT) return;
+    const B = await load(env);
+    if (!B.settings.run && !(B.state.positions || []).some((p) => !p.done)) { B.state.lastRun = Date.now(); await env.BOT.put('state', JSON.stringify(B.state)); return; }
+    const bot = makeBot(env, B);
+    try { await bot.tick(); } catch (e) { B.state.lastErr = String(e.message || e); }
+    await saveAll(env, B);
+  },
+  async fetch(req, env) {
+    if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
+    const u = new URL(req.url);
+    if (!env.BOT) return json({ error: 'Falta el enlace KV llamado BOT en el Worker' }, 500);
+    if (u.pathname === '/' ) return json({ ok: true, bot: 'kalshi-bot-nube', version: VERSION });
+    if (!(await authed(req, env))) return json({ error: 'Clave (CONTROL_TOKEN) incorrecta o no configurada' }, 401);
+    const B = await load(env);
+    if (u.pathname === '/estado') return json(summary(env, B));
+    if (u.pathname === '/control' && req.method === 'POST') {
+      let body = {}; try { body = await req.json(); } catch (e) {}
+      const S = B.settings;
+      if (body.mode) {
+        if (!['sim', 'demo', 'real'].includes(body.mode)) return json({ error: 'Cuenta inválida' }, 400);
+        if (body.mode === 'real' && env.ALLOW_REAL !== 'si') return json({ error: 'El Worker no permite dinero real (ALLOW_REAL no es "si")' }, 403);
+        if (body.mode !== 'sim' && !(env['KALSHI_KEY_ID_' + body.mode.toUpperCase()] && env['KALSHI_PRIVATE_KEY_' + body.mode.toUpperCase()])) return json({ error: 'Faltan los secretos de la llave ' + body.mode.toUpperCase() + ' en el Worker' }, 400);
+        if (body.mode !== S.mode) S.run = false;
+        S.mode = body.mode;
+      }
+      if (body.assets && typeof body.assets === 'object') S.assets = body.assets;
+      if (body.cfg && typeof body.cfg === 'object') S.cfg = Object.assign({}, Core.defaults, S.cfg, body.cfg);
+      if (typeof body.run === 'boolean') S.run = body.run;
+      B.state.log.unshift({ t: Date.now(), m: 'Ajustes desde la app: ' + (S.run ? 'ENCENDIDO' : 'APAGADO') + ' · ' + S.mode.toUpperCase(), c: 'warn' });
+      await saveAll(env, B);
+      return json(summary(env, B));
+    }
+    if (u.pathname === '/ahora' && req.method === 'POST') { // revisar ya, sin esperar al minuto
+      const bot = makeBot(env, B);
+      try { await bot.tick(); } catch (e) { B.state.lastErr = String(e.message || e); }
+      await saveAll(env, B);
+      return json(summary(env, B));
+    }
+    if (u.pathname === '/probar-llave' && req.method === 'POST') {
+      const bot = makeBot(env, B);
+      try { const bal = await bot.getBalance(); return json({ ok: true, mode: bot.mode(), balance: bal }); } catch (e) { return json({ ok: false, error: String(e.message || e) }); }
+    }
+    return json({ error: 'Ruta no encontrada' }, 404);
+  },
+};
