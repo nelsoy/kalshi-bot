@@ -81,6 +81,13 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
 .labadv{font-size:13px;line-height:1.45;background:#0c1114;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-top:6px}.labadv ul{margin:4px 0 0;padding-left:18px}.labadv li{margin:3px 0}
 .lvl{font-size:11px;padding:1px 7px;border-radius:99px;margin-left:4px}.lvl.l0{background:#1d252a;color:var(--mut)}.lvl.l1{background:#2b2410;color:var(--warn)}.lvl.l2{background:#0f2a21;color:var(--ok)}
 #labBody tr.best td{color:var(--ok);font-weight:700}#labBody tr.few td{color:var(--mut)}
+.tabs button{padding:9px 4px}
+.chatlog{max-height:55vh;overflow:auto;display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.msg{max-width:88%;padding:7px 10px;border-radius:12px;font-size:13.5px;line-height:1.45;white-space:pre-wrap;word-break:break-word}
+.msg.u{align-self:flex-end;background:#0f2236;border:1px solid var(--acc)}.msg.a{align-self:flex-start;background:#0c1114;border:1px solid var(--line)}.msg.e{align-self:flex-start;background:#2b1313;border:1px solid var(--bad);color:var(--bad)}
+.msg.wait{color:var(--mut);font-style:italic}
+.chatform{display:flex;gap:6px;align-items:stretch}.chatform textarea{min-height:44px;font:14px system-ui,sans-serif;flex:1;resize:vertical}.chatform button{flex:none}
+.chip.sug{cursor:pointer;font-size:12px}
 </style></head><body>
 <h1><span>Kalshi Bot 15m</span><span id="modeTag" class="pill sim">SIMULADO</span></h1>
 <div class="sum" aria-label="Resumen de hoy">
@@ -97,7 +104,7 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
  </div>
  <div id="realBox" hidden><label for="realOk">Dinero real: escribe REAL para confirmar</label><div class="grid"><input id="realOk" autocomplete="off"><button id="realBtn" class="stop">Activar real</button></div></div>
 </div>
-<div class="tabs"><button id="t1" class="on">Panel</button><button id="t3">Historial</button><button id="t2">Ajustes</button></div>
+<div class="tabs"><button id="t1" class="on">Panel</button><button id="t3">Historial</button><button id="t2">Ajustes</button><button id="t4">💬 Chat</button></div>
 
 <section id="p1">
  <div id="status" class="status pause" role="status" aria-live="polite"><b><span class="dot"></span><span id="stTxt">PAUSADO</span></b><small id="stSub">Solo observo, no opero</small></div>
@@ -163,6 +170,16 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
  <div class="grid"><button id="h_csv">Descargar (CSV)</button><button id="h_clear" class="stop">Borrar historial</button></div>
  <p class="note">Hora = cuándo compró. Invertido = lo que pagó más la comisión estimada. Resultado = ganancia o pérdida ya con comisiones. Las operaciones de antes de esta versión no aparecen.</p>
 </section>
+<section id="p4" hidden>
+ <div class="card"><b>💬 Pregúntale al bot</b>
+  <p class="note">Responde con los datos reales de la nube y de este celular: por qué compró o no, cómo le fue a una operación, qué dice el laboratorio, o qué opina de una propuesta tuya. No puede cambiar ajustes ni operar: te dice qué cambiar y dónde.</p>
+  <div id="chatLog" class="chatlog" aria-live="polite"></div>
+  <div class="chips" id="chatSug" style="margin:6px 0"></div>
+  <form id="chatForm" class="chatform"><textarea id="chatIn" rows="2" placeholder="Escribe tu pregunta o propuesta…" aria-label="Tu pregunta"></textarea><button class="go" id="chatSend" type="submit">Enviar</button></form>
+  <div class="row" style="margin-top:4px"><span class="note" id="chatInfo">Usa la IA gratis de Cloudflare (cuota diaria).</span><button id="chatClear" type="button" style="padding:5px 9px;font-size:12px">Borrar chat</button></div>
+ </div>
+</section>
+
 <section id="p2" hidden>
  <div class="card"><b>🔑 Conectar con Kalshi</b>
   <details id="howto" class="howto"><summary>¿Cómo conecto mi cuenta? (instrucciones)</summary>

@@ -49,6 +49,11 @@ Despliega `proxy-worker.js` en Cloudflare Workers (gratis) y pega su dirección 
 - Nuevo ajuste: "Empieza a comprar en minuto" (5, 7 o 9).
 - Tarjetas con barra SÍ/NO, precio contra la meta y gráfica de la ventana en operaciones abiertas.
 
+## Novedades v16: chat con el bot
+- Pestaña 💬 Chat: pregúntale por qué compró o no, cómo le fue a una operación, qué dice el laboratorio o qué opina de una propuesta.
+- Responde con los datos reales de la nube y del celular, usando la IA gratis de Cloudflare (Workers AI, cuota diaria). No cambia ajustes ni opera.
+- En el Worker hace falta el enlace (binding) de Workers AI con el nombre `AI`.
+
 ## Qué NO hace (a diferencia del bot de PC)
 - Solo funciona con la app abierta y la pantalla encendida (un celular no deja correr páginas web en segundo plano).
 - Algunos activos (HYPE, ZEC, BNB, NEAR) pueden no existir en Coinbase: la app mostrará error solo para ese activo.

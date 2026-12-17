@@ -265,7 +265,7 @@
 //   ALLOW_REAL = "si" solo si aceptas que el bot de la nube use dinero real.
 const Core = globalThis.Core;
 const BASE = { demo: 'https://external-api.demo.kalshi.co', real: 'https://api.elections.kalshi.com' };
-const VERSION = 'nube-2';
+const VERSION = 'nube-3';
 const money = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2);
 const today = () => new Date().toISOString().slice(0, 10);
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,x-token', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
@@ -521,6 +521,70 @@ function summary(env, B) {
   };
 }
 
+// ===================== CHAT (asistente con Workers AI) =====================
+// Necesita en Cloudflare: enlace (binding) de Workers AI con el nombre AI.
+const CHAT_MODELS = ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', '@cf/meta/llama-3.1-8b-instruct-fp8-fast'];
+const hora = (ms) => (ms ? new Date(ms).toLocaleString('es-MX', { timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—');
+const lado = (s) => (s === 'yes' ? 'SÍ' : 'NO');
+const GUIA = `CÓMO FUNCIONA KALSHI BOT 15m
+- Opera contratos de 15 minutos de Kalshi: "¿el precio al cierre quedará igual o por encima del strike?". SÍ paga $1 si queda arriba; NO paga $1 si queda abajo. El precio del contrato (0.01–0.99) es lo que cuesta.
+- El strike es el precio al abrir la ventana. Cripto (BTC, ETH, SOL, XRP, DOGE, BNB, HYPE, ZEC, NEAR): precio de Coinbase/Kraken/Binance US/Bitstamp. Materias primas (ORO, PLATA, PLATINO, PALADIO, WTI, BRENT, GAS): precio gratis de Hyperliquid ajustado al nivel de Pyth (Kalshi liquida con Pyth). CAFE no tiene fuente gratis.
+- Modelo: calcula la probabilidad del SÍ con la distancia al strike, la volatilidad por minuto, el momentum de 3 min y el RSI. Ventaja = probabilidad − precio − comisión (0.07·P·(1−P)).
+- Compra solo si: está dentro de los minutos permitidos (desde "startMin" hasta el minuto 14; en minutos 12–14 pide 30% más ventaja), quedan más de 60 s, confianza ≥ minConfidence, ventaja ≥ minEdge, precio entre minPrice y maxPrice, y no rompe los límites de riesgo (pérdida diaria, exposición, posiciones abiertas, operaciones por día, racha de pérdidas, compras por ventana y espera entre compras).
+- Tamaño: Kelly fraccional, con tope de contratos y dólares por compra. Stop-loss opcional: vende si el precio de su lado cae X%.
+- Cuentas: Simulado (precios reales de Kalshi, dinero ficticio), Demo (cuenta de prueba de Kalshi, precios poco realistas) y Real (solo si ALLOW_REAL=si en Cloudflare).
+- Hay dos bots: el del celular (solo con la app abierta) y el de la nube (Cloudflare, cada minuto, 24/7). No deben operar la misma cuenta a la vez.
+- Laboratorio: la nube prueba 27 estrategias virtuales a la vez (inicio en minuto 5/7/9 × ventaja 2/4/6% × precio máximo 60/75/85¢), 1 contrato cada una, calificadas con el resultado oficial. "Necesita" = % de aciertos para no perder (costo promedio). Con menos de 30 operaciones no hay conclusión.
+- Dónde se cambia cada cosa: Ajustes → Estrategia / Límites de riesgo; selector "Ventaja mínima" arriba; tarjeta ☁️ Nube → "Enviar mis ajustes" para pasarlos a la nube; Historial → 🧪 Laboratorio → "Aplicar la mejor".`;
+function chatContext(env, B, local) {
+  const s = summary(env, B), envLab = s.mode === 'demo' ? 'demo' : 'real';
+  const L = B.state.labs && B.state.labs[envLab];
+  const rep = Core.labReport(L ? { st: L.st, bySym: L.bySym, pend: L.pend } : null, 30);
+  const c = s.cfg || {};
+  const lines = [];
+  lines.push('AHORA: ' + hora(Date.now()) + ' (hora de Houston).');
+  lines.push('BOT DE LA NUBE: ' + (s.run ? 'ENCENDIDO' : 'APAGADO') + ', cuenta ' + s.mode + ', saldo ' + money(s.balance || 0) + ', última revisión ' + hora(s.lastRun) + (s.lastErr ? ', último error: ' + s.lastErr : '') + '.');
+  lines.push('Activos marcados en la nube: ' + Object.keys(s.assets || {}).filter((k) => s.assets[k]).join(', '));
+  lines.push('Ajustes de la nube: inicio minuto ' + c.startMin + ', ventaja mínima ' + Math.round((c.minEdge || 0) * 1000) / 10 + '%, confianza mínima ' + Math.round((c.minConfidence || 0) * 100) + '%, precio ' + c.minPrice + '–' + c.maxPrice + ', compras por ventana ' + c.maxPerWindow + ', espera ' + c.cooldownSec + ' s, Kelly ' + c.kelly + ', máx. $' + c.maxPerTrade + ' por compra, exposición máx. $' + c.maxExposure + ', pérdida diaria máx. $' + c.maxDailyLoss + ', posiciones máx. ' + c.maxPositions + ', racha máx. ' + c.maxLossStreak + ', stop-loss ' + (c.stopLossOn ? c.stopLossPct + '%' : 'apagado') + '.');
+  const t = s.today; lines.push('Hoy en la nube (' + s.mode + '): neto ' + money(t.pnl) + ', ganado ' + money(t.won) + ', perdido ' + money(t.lost) + ', ganadas ' + t.nWon + ', perdidas ' + t.nLost + ', compras ' + t.trades + '.');
+  lines.push('LO QUE VE LA NUBE AHORA (por activo):');
+  Object.values(s.view || {}).forEach((v) => lines.push('- ' + v.sym + ': ' + (v.err ? 'error ' + v.err : 'precio ' + v.spot + (v.strike ? ', strike ' + v.strike : '') + (v.secsLeft != null ? ', faltan ' + v.secsLeft + ' s' : '') + (v.pYes != null ? ', prob. SÍ ' + Math.round(v.pYes * 100) + '%' : '') + (v.yesAsk != null ? ', SÍ ' + v.yesAsk + ' / NO ' + v.noAsk : '') + ', decisión: ' + v.dec)));
+  lines.push('OPERACIONES ABIERTAS DE LA NUBE: ' + (s.positions.length ? s.positions.map((p) => p.sym + ' ' + lado(p.side) + ' ×' + p.n + ' a $' + p.price + ' (strike ' + p.strike + ', cierra ' + hora(p.closeMs) + ', ' + p.mode + ')').join('; ') : 'ninguna'));
+  lines.push('ÚLTIMAS OPERACIONES CERRADAS DE LA NUBE (más reciente primero):');
+  s.history.slice(0, 25).forEach((h) => lines.push('- ' + hora(h.at) + ' ' + h.sym + ' ' + lado(h.side) + ' ×' + h.n + ' a $' + h.price + ', invertido ' + money(h.inv) + ', resultado ' + money(h.pnl) + ' (' + h.why + ', ' + h.mode + ', ' + h.ticker + ')'));
+  if (!s.history.length) lines.push('- (sin operaciones todavía)');
+  lines.push('REGISTRO RECIENTE DE LA NUBE:'); s.log.slice(0, 15).forEach((l) => lines.push('- ' + hora(l.t) + ' ' + l.m));
+  lines.push('LABORATORIO (' + envLab + '): ' + rep.total + ' pruebas calificadas, ' + rep.pending + ' esperando resultado.' + (rep.best ? ' Mejor con datos suficientes: inicio min ' + rep.best.startMin + ', ventaja ≥' + Math.round(rep.best.minEdge * 100) + '%, precio ≤' + Math.round(rep.best.maxPrice * 100) + '¢.' : ' Aún no hay estrategia con 30+ operaciones.'));
+  rep.rows.slice(0, 8).forEach((r) => r.n && lines.push('- min ' + r.startMin + ' · ≥' + Math.round(r.minEdge * 100) + '% · ≤' + Math.round(r.maxPrice * 100) + '¢: ' + r.n + ' ops, aciertos ' + Math.round(r.wr * 100) + '% (necesita ' + Math.round(r.need * 100) + '%), resultado ' + money(r.pnl) + ', z=' + r.z.toFixed(2) + ', por activo ' + Object.entries(r.sym).map(([k, u]) => k + ' ' + u[1] + '/' + u[0] + ' ' + money(u[2])).join(', ')));
+  if (local && typeof local === 'object') {
+    lines.push('BOT DEL CELULAR: cuenta ' + local.mode + ', ' + (local.running ? 'INICIADO' : 'en pausa') + '.');
+    (local.positions || []).slice(0, 10).forEach((p) => lines.push('- abierta en celular: ' + p.sym + ' ' + lado(p.side) + ' ×' + p.n + ' a $' + p.price + ' (' + p.mode + ')'));
+    (local.history || []).slice(0, 15).forEach((h) => lines.push('- cerrada en celular: ' + hora(h.at) + ' ' + h.sym + ' ' + lado(h.side) + ' ×' + h.n + ' a $' + h.price + ', resultado ' + money(h.pnl) + ' (' + h.why + ', ' + h.mode + ')'));
+  }
+  return lines.join('\n').slice(0, 14000);
+}
+async function chatAnswer(env, B, body) {
+  if (!env.AI) return { error: 'Falta el enlace de Workers AI llamado AI en el Worker (Settings → Bindings → Add → Workers AI).' };
+  const q = String(body.q || '').slice(0, 1500).trim(); if (!q) return { error: 'Escribe una pregunta.' };
+  const sys = 'Eres el asistente de "Kalshi Bot 15m", la app de trading de contratos de 15 minutos de Kalshi del usuario. Respondes SIEMPRE en español, claro y sencillo (el usuario no es programador), con frases cortas y viñetas cuando ayuden. ' +
+    'Usa SOLO los datos de abajo para hablar de operaciones, ajustes y resultados; si algo no está en los datos, dilo. No inventes números. ' +
+    'Puedes explicar por qué el bot compró o no compró, analizar operaciones, comparar estrategias con el laboratorio y evaluar propuestas del usuario: da pros, contras y riesgos, y dile exactamente qué ajuste cambiar y dónde. ' +
+    'Tú no puedes cambiar ajustes ni hacer operaciones; el usuario los cambia en la app. No prometas ganancias: esto es un estudio con datos pasados, no eres un asesor financiero con licencia. Si propone usar dinero real, recomienda montos mínimos y solo con evidencia del laboratorio (30+ operaciones y que acierte más de lo que necesita).\n\n' + GUIA + '\n\nDATOS ACTUALES:\n' + chatContext(env, B, body.local);
+  const msgs = [{ role: 'system', content: sys }];
+  (Array.isArray(body.hist) ? body.hist.slice(-6) : []).forEach((m) => { if (m && (m.role === 'user' || m.role === 'assistant')) msgs.push({ role: m.role, content: String(m.content || '').slice(0, 1500) }); });
+  msgs.push({ role: 'user', content: q });
+  let lastErr = '';
+  for (const model of CHAT_MODELS) {
+    try {
+      const r = await env.AI.run(model, { messages: msgs, max_tokens: 700, temperature: 0.3 });
+      const text = typeof r === 'string' ? r : r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content));
+      if (text) return { answer: String(text).trim(), model };
+      lastErr = 'respuesta vacía';
+    } catch (e) { lastErr = String(e.message || e); if (/neuron|quota|limit|4006/i.test(lastErr)) return { error: 'Se acabó la cuota gratis de IA de hoy en Cloudflare. Vuelve a intentar mañana.' }; }
+  }
+  return { error: 'La IA no respondió: ' + lastErr.slice(0, 200) };
+}
+
 export default {
   async scheduled(event, env, ctx) {
     if (!env.BOT) return;
@@ -555,6 +619,10 @@ export default {
       B.state.log.unshift({ t: Date.now(), m: 'Ajustes desde la app: ' + (S.run ? 'ENCENDIDO' : 'APAGADO') + ' · ' + S.mode.toUpperCase(), c: 'warn' });
       await saveAll(env, B);
       return json(summary(env, B));
+    }
+    if (u.pathname === '/chat' && req.method === 'POST') {
+      let body = {}; try { body = await req.json(); } catch (e) {}
+      const r = await chatAnswer(env, B, body); return json(r, r.error ? 400 : 200);
     }
     if (u.pathname === '/lab') { // laboratorio de la fuente de precios actual
       const env_ = makeBot(env, B).labEnv(), L = (B.state.labs && B.state.labs[env_]) || { since: null, pend: [], st: {}, bySym: {} };

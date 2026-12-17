@@ -470,7 +470,7 @@
       }
     };
   });
-  function show(i) { [0, 1, 2].forEach((k) => { $('p' + (k + 1)).hidden = i !== k; $('t' + (k + 1)).className = i === k ? 'on' : ''; }); if (i === 2) { paintHist(); labLoad(); } }
+  function show(i) { [0, 1, 2, 3].forEach((k) => { $('p' + (k + 1)).hidden = i !== k; $('t' + (k + 1)).className = i === k ? 'on' : ''; }); if (i === 2) { paintHist(); labLoad(); } }
   // ---------- Laboratorio (asesor de pruebas) ----------
   let labRep = null;
   const pc = (x) => Math.round(x * 100) + '%';
@@ -606,7 +606,36 @@
     const u = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); const lk = document.createElement('a'); lk.href = u; lk.download = 'historial-kalshi-bot.csv'; lk.click(); setTimeout(() => URL.revokeObjectURL(u), 2000);
   };
   $('h_clear').onclick = () => { if (!confirm('¿Borrar todo el historial de operaciones? No se puede deshacer.')) return; D.history = []; save(); paintHist(); };
-  $('t1').onclick = () => show(0); $('t2').onclick = () => show(1);
+  $('t1').onclick = () => show(0); $('t2').onclick = () => show(1); $('t4').onclick = () => { show(3); chatPaint(); };
+  // ---------- Chat con el asistente (IA de Cloudflare, en tu Worker) ----------
+  let chatHist = store.get('kbot.chat', []), chatBusy = false;
+  const SUG = ['¿Por qué no ha comprado?', 'Explícame la última operación', '¿Qué estrategia va ganando en el laboratorio?', 'Propuesta: subir el precio máximo a 0.75. ¿Qué opinas?'];
+  function chatPaint(waiting) {
+    const el = $('chatLog'); el.textContent = '';
+    if (!chatHist.length) { const d = document.createElement('div'); d.className = 'msg a'; d.textContent = 'Hola 👋 Pregúntame lo que quieras sobre el bot: por qué hizo o no hizo una operación, cómo van los resultados o qué opino de un cambio que quieras probar.'; el.appendChild(d); }
+    chatHist.forEach((m) => { const d = document.createElement('div'); d.className = 'msg ' + (m.role === 'user' ? 'u' : m.err ? 'e' : 'a'); d.textContent = m.content; el.appendChild(d); });
+    if (waiting) { const d = document.createElement('div'); d.className = 'msg a wait'; d.textContent = 'Pensando…'; el.appendChild(d); }
+    el.scrollTop = el.scrollHeight;
+    const sg = $('chatSug'); sg.textContent = '';
+    SUG.forEach((t) => { const c = document.createElement('button'); c.type = 'button'; c.className = 'chip sug'; c.textContent = t; c.onclick = () => chatSend(t); sg.appendChild(c); });
+  }
+  async function chatSend(q) {
+    q = String(q || '').trim(); if (!q || chatBusy) return;
+    if (!cloudCfg().url || !cloudCfg().token) { chatHist.push({ role: 'assistant', content: 'Para usar el chat conecta el bot de la nube en Ajustes (dirección y clave).', err: true }); chatPaint(); return; }
+    chatBusy = true; $('chatSend').disabled = true; $('chatIn').value = '';
+    const hist = chatHist.filter((m) => !m.err).slice(-6).map((m) => ({ role: m.role, content: m.content }));
+    chatHist.push({ role: 'user', content: q }); chatPaint(true);
+    try {
+      const local = { mode: S.mode, running, positions: D.positions.filter((p) => !p.done), history: (D.history || []).slice(0, 15) };
+      const r = await cloud('/chat', { q, hist, local });
+      chatHist.push({ role: 'assistant', content: r.answer || '(sin respuesta)' });
+    } catch (e) { chatHist.push({ role: 'assistant', content: '⚠️ ' + e.message, err: true }); }
+    if (chatHist.length > 40) chatHist = chatHist.slice(-40);
+    store.set('kbot.chat', chatHist); chatBusy = false; $('chatSend').disabled = false; chatPaint();
+  }
+  $('chatForm').onsubmit = (ev) => { ev.preventDefault(); chatSend($('chatIn').value); };
+  $('chatIn').onkeydown = (ev) => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); chatSend($('chatIn').value); } };
+  $('chatClear').onclick = () => { if (!confirm('¿Borrar la conversación?')) return; chatHist = []; store.set('kbot.chat', chatHist); chatPaint(); };
   $('start').onclick = async () => {
     if (running) { stopBot('Bot en pausa (solo observa).'); return; }
     if (S.mode !== 'sim' && !hasKey(envOf())) { log('Falta la llave ' + envOf().toUpperCase() + ' en Ajustes → Conectar con Kalshi.', 'bad'); show(1); return; }
