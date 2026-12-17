@@ -263,6 +263,20 @@ function makeBot(env, B) {
     const r = await fetch(BASE[pubEnv()] + path, { headers: { 'User-Agent': 'kalshi-bot-nube/1.0', Accept: 'application/json' } });
     if (!r.ok) throw new Error('Kalshi ' + r.status); return r.json();
   }
+  // Kalshi V2 (desde 2026 la ruta vieja /portfolio/orders devuelve 410).
+  // V2 cotiza todo desde el lado YES: comprar YES o vender NO = 'bid'; comprar NO o vender YES = 'ask'.
+  // priceDollars es el precio del lado propio (yes o no). IOC: lo que no se llena se cancela solo.
+  function orderV2(ticker, action, side, count, priceDollars) {
+    const c = Math.min(99, Math.max(1, Math.round(priceDollars * 100)));
+    const yesC = side === 'yes' ? c : 100 - c;
+    const bidYes = (action === 'buy' && side === 'yes') || (action === 'sell' && side === 'no');
+    const body = { ticker, side: bidYes ? 'bid' : 'ask', count: String(Math.max(1, Math.floor(count))), price: (yesC / 100).toFixed(2),
+      time_in_force: 'immediate_or_cancel', self_trade_prevention_type: 'taker_at_cross',
+      client_order_id: (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now()) };
+    if (action === 'sell') body.reduce_only = true;
+    return body;
+  }
+  const ORDERS_V2 = '/trade-api/v2/portfolio/events/orders';
   const px = (m, k) => { const d = m[k + '_dollars']; if (d != null && d !== '') return parseFloat(d); return m[k] != null ? m[k] / 100 : 0; };
   async function getMarket(a) {
     const j = await pub('/trade-api/v2/markets?series_ticker=' + a.series + '&status=open&limit=10');
@@ -317,9 +331,8 @@ function makeBot(env, B) {
           const bid = px(m, p.side + '_bid');
           if (bid > 0 && Core.stopHit(p.price, bid, S.cfg.stopLossPct)) {
             if (p.mode !== 'sim') {
-              const body = { ticker: p.ticker, action: 'sell', side: p.side, count: p.n, type: 'limit', client_order_id: crypto.randomUUID() };
-              body[p.side + '_price'] = Math.max(1, Math.round(bid * 100) - 1);
-              await kreq('POST', '/trade-api/v2/portfolio/orders', body, true);
+              const body = orderV2(p.ticker, 'sell', p.side, p.n, Math.max(0.01, bid - 0.01));
+              await kreq('POST', ORDERS_V2, body, true);
             }
             finish(p, Core.pnlExit(p.price, bid, p.n), 'STOP-LOSS');
           }
@@ -341,14 +354,11 @@ function makeBot(env, B) {
     const w0 = winOf(m.ticker); D.windows[m.ticker] = { n: w0.n + 1, last: Date.now() };
     const pos = { sym: a.sym, ticker: m.ticker, side: d.side, price: d.price, n: d.contracts, strike, closeMs, mode: mode(), done: false, at: Date.now() };
     if (mode() !== 'sim') {
-      const body = { ticker: m.ticker, action: 'buy', side: d.side, count: d.contracts, type: 'limit', client_order_id: crypto.randomUUID() };
-      body[d.side + '_price'] = Math.round(d.price * 100);
-      const j = await kreq('POST', '/trade-api/v2/portfolio/orders', body, true);
-      const o = j.order || {}; pos.orderId = o.order_id;
-      const filled = o.fill_count != null ? o.fill_count : (o.fill_count_fp != null ? parseFloat(o.fill_count_fp) : null);
-      if (filled != null && filled < d.contracts && pos.orderId && o.status !== 'executed') {
-        try { await kreq('DELETE', '/trade-api/v2/portfolio/orders/' + pos.orderId, null, true); log('Cancelé lo no llenado (' + (d.contracts - filled) + ' de ' + d.contracts + ').', 'warn'); } catch (ce) { log('No pude cancelar el resto: ' + ce.message, 'loss'); }
-      }
+      const body = orderV2(m.ticker, 'buy', d.side, d.contracts, d.price);
+      const j = await kreq('POST', ORDERS_V2, body, true);
+      const o = j.order || j || {}; pos.orderId = o.order_id;
+      const filled = o.fill_count != null ? parseFloat(o.fill_count) : (o.fill_count_fp != null ? parseFloat(o.fill_count_fp) : null);
+      if (filled != null && filled > 0 && filled < d.contracts) log('Se llenaron ' + filled + ' de ' + d.contracts + '; el resto lo canceló Kalshi.', 'warn');
       if (filled === 0) { log('La orden de ' + a.sym + ' no se llenó; no abrí posición.', 'warn'); return; }
       if (filled != null && filled > 0) pos.n = filled;
     }
