@@ -129,6 +129,9 @@
 
   // ---------- Resolución y stop-loss ----------
   function finish(p, pnl, why) {
+    if (!Array.isArray(D.history)) D.history = [];
+    D.history.unshift({ at: p.at || (p.closeMs - 900000), end: Date.now(), sym: p.sym, side: p.side, n: p.n, price: p.price, inv: +(p.n * p.price + Core.fee(p.price, p.n)).toFixed(2), pnl: +pnl.toFixed(2), why, mode: p.mode, ticker: p.ticker });
+    if (D.history.length > 1000) D.history.length = 1000;
     p.done = true; p.pnl = pnl; addPnl(pnl); D.lossStreak = pnl < 0 ? D.lossStreak + 1 : 0;
     if (p.mode === 'sim') D.simBalance += pnl;
     const won = pnl >= 0, txt = why + ' ' + p.sym + ' ' + p.side.toUpperCase() + ' ' + money(pnl);
@@ -214,7 +217,7 @@
   }
   async function place(a, m, d, strike, closeMs) {
     const w0 = winOf(m.ticker); D.windows[m.ticker] = { n: w0.n + 1, last: Date.now() };
-    const pos = { sym: a.sym, ticker: m.ticker, side: d.side, price: d.price, n: d.contracts, strike, closeMs, mode: S.mode, done: false };
+    const pos = { sym: a.sym, ticker: m.ticker, side: d.side, price: d.price, n: d.contracts, strike, closeMs, mode: S.mode, done: false, at: Date.now() };
     try {
       if (S.mode !== 'sim') {
         const body = { ticker: m.ticker, action: 'buy', side: d.side, count: d.contracts, type: 'limit', client_order_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())) };
@@ -347,6 +350,7 @@
     const c = S.cfg; CFG.forEach(([k, m]) => { const el = $('c_' + k); if (el) el.value = Math.round(c[k] * m * 1000) / 1000; });
     $('c_minEdge').value = Math.round(c.minEdge * 1000) / 10; $('c_stopLossOn').value = c.stopLossOn ? '1' : '0';
     $('howto').open = !hasKey('demo') && !hasKey('real');
+    $('h_mode').value = S.mode;
   }
   function readKeys(env) { S.keys[env] = { id: $('kid_' + env).value.trim(), pem: $('pem_' + env).value.trim() }; keyObj[env] = null; }
   $('save').onclick = () => {
@@ -389,7 +393,37 @@
       }
     };
   });
-  function show(i) { $('p1').hidden = i !== 0; $('p2').hidden = i !== 1; $('t1').className = i === 0 ? 'on' : ''; $('t2').className = i === 1 ? 'on' : ''; }
+  function show(i) { [0, 1, 2].forEach((k) => { $('p' + (k + 1)).hidden = i !== k; $('t' + (k + 1)).className = i === k ? 'on' : ''; }); if (i === 2) paintHist(); }
+  // ---------- Historial ----------
+  const hh = (t) => { const d = new Date(t); return d.toLocaleDateString(undefined, { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }); };
+  function histRows() {
+    const per = $('h_per').value, md = $('h_mode').value, now = new Date();
+    const from = per === 'hoy' ? new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() : per === '7d' ? Date.now() - 7 * 86400e3 : 0;
+    return (D.history || []).filter((r) => r.end >= from && (md === 'todas' || r.mode === md));
+  }
+  function paintHist() {
+    const rows = histRows(), md = $('h_mode').value;
+    const open = D.positions.filter((p) => !p.done && (md === 'todas' || p.mode === md));
+    const w = rows.filter((r) => r.pnl >= 0), l = rows.filter((r) => r.pnl < 0);
+    const sum = (xs, f) => xs.reduce((s, r) => s + f(r), 0);
+    const inv = sum(rows, (r) => r.inv), net = sum(rows, (r) => r.pnl);
+    $('h_ops').textContent = rows.length; $('h_rate').textContent = rows.length ? Math.round(w.length / rows.length * 100) + '%' : '—';
+    $('h_inv').textContent = money(inv); $('h_won').textContent = '+' + money(sum(w, (r) => r.pnl)); $('h_lost').textContent = '-' + money(-sum(l, (r) => r.pnl));
+    $('h_net').textContent = money(net); $('h_net').className = net < 0 ? 'bad' : 'ok';
+    $('h_roi').textContent = inv > 0 ? (net / inv * 100).toFixed(1) + '%' : '—';
+    const tb = $('h_body'); tb.textContent = '';
+    const tr = (cells, cls) => { const r = document.createElement('tr'); if (cls) r.className = cls; cells.forEach((c) => { const td = document.createElement('td'); td.textContent = c; r.appendChild(td); }); tb.appendChild(r); };
+    open.forEach((p) => tr([hh(p.at || Date.now()), p.sym + ' ' + p.side.toUpperCase() + ' ×' + p.n + ' @' + p.price.toFixed(2), money(p.n * p.price), 'ABIERTA'], 'r-open'));
+    rows.forEach((r) => tr([hh(r.at), r.sym + ' ' + r.side.toUpperCase() + ' ×' + r.n + ' @' + r.price.toFixed(2) + (r.why === 'STOP-LOSS' ? ' · stop' : '') + (md === 'todas' ? ' · ' + r.mode : ''), money(r.inv), (r.pnl >= 0 ? '+' : '') + money(r.pnl)], r.pnl >= 0 ? 'r-win' : 'r-loss'));
+    $('h_empty').hidden = rows.length + open.length > 0;
+  }
+  $('t3').onclick = () => show(2); $('h_per').onchange = paintHist; $('h_mode').onchange = paintHist;
+  $('h_csv').onclick = () => {
+    const rows = histRows(); const head = 'inicio,fin,cuenta,activo,lado,contratos,precio,invertido,resultado,ganancia_perdida';
+    const csv = [head].concat(rows.map((r) => [new Date(r.at).toISOString(), new Date(r.end).toISOString(), r.mode, r.sym, r.side, r.n, r.price, r.inv, r.why, r.pnl].join(','))).join('\n');
+    const u = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); const lk = document.createElement('a'); lk.href = u; lk.download = 'historial-kalshi-bot.csv'; lk.click(); setTimeout(() => URL.revokeObjectURL(u), 2000);
+  };
+  $('h_clear').onclick = () => { if (!confirm('¿Borrar todo el historial de operaciones? No se puede deshacer.')) return; D.history = []; save(); paintHist(); };
   $('t1').onclick = () => show(0); $('t2').onclick = () => show(1);
   $('start').onclick = async () => {
     if (running) { stopBot('Bot en pausa (solo observa).'); return; }
