@@ -555,8 +555,8 @@
   $('cloudRun').onclick = async () => {
     try {
       if (!cloudOn()) {
-        if (running) stopBot('Pausé el bot del celular para que la nube opere sola.');
         const m = $('cloudMode').value;
+        if (running && m === S.mode) stopBot('Pausé el bot del celular para que la nube opere sola en esta cuenta.');
         if (m === 'real' && !confirm('El bot de la NUBE va a operar con DINERO REAL las 24 horas, aunque el celular esté apagado. ¿Seguro?')) return;
         cloudState = await cloud('/control', { run: true, mode: m, assets: S.assets, cfg: S.cfg });
         log('☁️ Nube encendida (' + m.toUpperCase() + ') con tus ajustes y activos de este celular.', 'ok');
@@ -609,7 +609,7 @@
     if (running) { stopBot('Bot en pausa (solo observa).'); return; }
     if (S.mode !== 'sim' && !hasKey(envOf())) { log('Falta la llave ' + envOf().toUpperCase() + ' en Ajustes → Conectar con Kalshi.', 'bad'); show(1); return; }
     if (!Object.keys(S.assets).some((k) => S.assets[k])) { log('Marca al menos un activo (casilla).', 'warn'); return; }
-    if (cloudOn()) { log('El bot de la nube está TRABAJANDO. Apágalo primero (Panel → ☁️ Nube) para no operar dos veces.', 'bad'); return; }
+    if (cloudOn() && cloudState.mode === S.mode) { log('El bot de la nube ya está TRABAJANDO en ' + S.mode.toUpperCase() + '. Apágalo primero (Panel → ☁️ Nube) o usa otra cuenta aquí, para no operar dos veces en la misma.', 'bad'); return; }
     running = true; S.autoRun = S.mode !== 'real'; saveS(); $('start').textContent = 'Pausar bot'; beep(660, 100); try { if (S.vib && navigator.vibrate) navigator.vibrate(60); } catch (e) {} paintLive(); log(tag() + 'Bot iniciado. Mantén la app abierta con la pantalla encendida.', 'ok');
     try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) { log('No pude mantener la pantalla encendida: actívalo tú en Android.', 'warn'); }
   };
