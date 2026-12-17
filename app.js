@@ -126,19 +126,20 @@
       return ((await r.json()).data.ohlc || []).map((x) => [Number(x.timestamp), parseFloat(x.close)]);
     },
   };
-  // Materias primas: velas de 1 min de Pyth (la misma fuente con la que Kalshi liquida).
-  // Pyth no deja leerlo directo desde el navegador (CORS), así que va por tu proxy de Cloudflare.
-  async function getPyth(a) {
-    const to = Math.floor(Date.now() / 1000), q = '?symbol=' + encodeURIComponent(a.pyth) + '&resolution=1&from=' + (to - 5400) + '&to=' + to;
-    if (!S.proxy) throw new Error('Para materias primas pon tu Worker en Proxy (Ajustes)');
-    const r = await fetch(S.proxy.replace(/\/$/, '') + '/pyth/history' + q); if (!r.ok) throw new Error('Pyth ' + r.status + (r.status === 404 ? ' (actualiza tu proxy de Cloudflare)' : ''));
-    const j = await r.json(); if (j.s !== 'ok' || !j.c) throw new Error(j.s === 'no_data' ? 'mercado cerrado o sin datos' : (j.errmsg || j.s)); return j.t.map((t, i) => [t, j.c[i]]);
+  // Materias primas: Kalshi liquida con Pyth, pero Pyth ya cobra por sus datos.
+  // El precio sale gratis de Hyperliquid (sin proxy) y se ajusta al nivel de Pyth con el strike.
+  async function getHL(a) {
+    const now = Date.now();
+    const r = await fetch('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'candleSnapshot', req: { coin: a.hl, interval: '1m', startTime: now - 5400000, endTime: now } }) });
+    if (!r.ok) throw new Error('Hyperliquid ' + r.status);
+    return Core.hlCloses(await r.json());
   }
   async function getCloses(a) {
-    if (a.pyth) {
-      const c = (await getPyth(a)).filter((x) => isFinite(x[1]) && x[1] > 0).sort((x, y) => x[0] - y[0]);
-      if (c.length < 20) throw new Error('Sin precio de ' + a.sym + ' en Pyth (¿mercado cerrado?)');
-      const t = c.slice(-40); return { closes: t.map((x) => x[1]), t: t.map((x) => x[0]), src: 'Pyth' };
+    if (a.nofeed) throw new Error('Sin fuente gratis de precio para ' + a.name + ' (Pyth cobra)');
+    if (a.hl) {
+      const c = (await getHL(a)).filter((x) => isFinite(x[1]) && x[1] > 0).sort((x, y) => x[0] - y[0]);
+      if (c.length < 20) throw new Error('Sin precio de ' + a.sym + ' en Hyperliquid (¿mercado cerrado?)');
+      const t = c.slice(-40); return { closes: t.map((x) => x[1]), t: t.map((x) => x[0]), src: 'Hyperliquid' };
     }
     const names = Object.keys(SOURCES), first = lastSrc[a.sym];
     const order = first ? [first].concat(names.filter((n) => n !== first)) : names;
@@ -172,7 +173,7 @@
         const a = byS[p.sym];
         if (Date.now() >= p.closeMs + 15000) { // liquidación
           let won = null;
-          if (p.mode === 'sim') {
+          if (p.mode === 'sim' && !a.hl) {
             const { closes, t } = await getCloses(a); let idx = -1; for (let i = 0; i < t.length; i++) if (t[i] * 1000 < p.closeMs) idx = i;
             if (idx < 0) continue; const yes = closes[idx] >= p.strike; won = p.side === 'yes' ? yes : !yes;
           } else {
@@ -209,8 +210,8 @@
     return '';
   }
   async function evalAsset(a, balance) {
-    const { closes, src } = await getCloses(a);
-    const f = Core.features(closes);
+    const { closes, t, src } = await getCloses(a);
+    let f = Core.features(closes);
     const m = await getMarket(a);
     const out = { sym: a.sym, spot: f.last, src, tk: m ? m.ticker : 'sin mercado abierto' };
     if (!m) return out;
@@ -219,6 +220,11 @@
     const yesAsk = px(m, 'yes_ask'), noAsk = px(m, 'no_ask');
     Object.assign(out, { strike, secsLeft, elapsed, phase: Core.phase(elapsed).name, yesAsk, noAsk, yesBid: px(m, 'yes_bid'), noBid: px(m, 'no_bid') });
     if (isNaN(strike)) { out.dec = 'Sin strike: no opero'; return out; }
+    if (a.hl) { // ajusta Hyperliquid al nivel de Pyth usando el strike
+      const rb = Core.rebase(closes, t, strike, closeMs - 900000);
+      if (!rb.ok) { out.dec = 'No opero: ' + rb.why; return out; }
+      f = Core.features(rb.closes); out.spot = f.last;
+    }
     const pr = Core.probYes(f, strike, minLeft); out.pm = pr.p;
     const open = D.positions.filter((p) => !p.done && p.mode === S.mode);
     const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: D.tradesToday, lossStreak: D.lossStreak, windowBlock: winBlock(m.ticker) };

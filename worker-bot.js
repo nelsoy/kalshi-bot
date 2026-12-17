@@ -178,16 +178,32 @@
     { sym: 'HYPE', name: 'Hyperliquid', series: 'KXHYPE15M', cb: 'HYPE-USD' },
     { sym: 'ZEC', name: 'Zcash', series: 'KXZEC15M', cb: 'ZEC-USD' },
     { sym: 'NEAR', name: 'NEAR', series: 'KXNEAR15M', cb: 'NEAR-USD' },
-    // Materias primas de 15 min: Kalshi las liquida con el precio de Pyth (vela de 1 minuto)
-    { sym: 'ORO', name: 'Oro', series: 'KXGOLD15M', pyth: 'Metal.Index.1OZGOLD/USD' },
-    { sym: 'PLATA', name: 'Plata', series: 'KXSILVER15M', pyth: 'Metal.Index.SILVER/USD' },
-    { sym: 'PLATINO', name: 'Platino', series: 'KXPLATINUM15M', pyth: 'Metal.XPT/USD' },
-    { sym: 'PALADIO', name: 'Paladio', series: 'KXPALLADIUM15M', pyth: 'Metal.XPD/USD' },
-    { sym: 'WTI', name: 'Petróleo WTI', series: 'KXWTI15M', pyth: 'Commodities.Index.PYTHOIL/USD' },
-    { sym: 'BRENT', name: 'Petróleo Brent', series: 'KXBRENT15M', pyth: 'Commodities.Index.BRENT/USD' },
-    { sym: 'GAS', name: 'Gas natural', series: 'KXNATGAS15M', pyth: 'Commodities.Index.NATGAS/USD' },
-    { sym: 'CAFE', name: 'Café', series: 'KXCOFFEE15M', pyth: 'Commodities.Index.RCOFFEE/USc' },
+    // Materias primas de 15 min: Kalshi liquida con Pyth (vela de 1 minuto). Pyth ya cobra por sus datos,
+    // así que el precio sale gratis de Hyperliquid y se ajusta al nivel de Pyth con el strike (ver Core.rebase).
+    { sym: 'ORO', name: 'Oro', series: 'KXGOLD15M', hl: 'xyz:GOLD' },
+    { sym: 'PLATA', name: 'Plata', series: 'KXSILVER15M', hl: 'xyz:SILVER' },
+    { sym: 'PLATINO', name: 'Platino', series: 'KXPLATINUM15M', hl: 'xyz:PLATINUM' },
+    { sym: 'PALADIO', name: 'Paladio', series: 'KXPALLADIUM15M', hl: 'xyz:PALLADIUM' },
+    { sym: 'WTI', name: 'Petróleo WTI', series: 'KXWTI15M', hl: 'xyz:CL' },
+    { sym: 'BRENT', name: 'Petróleo Brent', series: 'KXBRENT15M', hl: 'xyz:BRENTOIL' },
+    { sym: 'GAS', name: 'Gas natural', series: 'KXNATGAS15M', hl: 'xyz:NATGAS' },
+    { sym: 'CAFE', name: 'Café', series: 'KXCOFFEE15M', nofeed: true },
   ];
+
+  // Velas de 1 min de Hyperliquid -> [[segundos de apertura, cierre], ...]
+  Core.hlCloses = function (candles) {
+    return (Array.isArray(candles) ? candles : []).map((x) => [Math.floor(Number(x.t) / 1000), parseFloat(x.c)]);
+  };
+  // Kalshi pone el strike = cierre de la vela de Pyth que termina al abrir la ventana.
+  // Escala los precios de otra fuente para que esa misma vela valga exactamente el strike.
+  Core.rebase = function (closes, t, strike, openMs) {
+    let base = null;
+    for (let i = 0; i < t.length; i++) if (t[i] * 1000 <= openMs - 60000) base = closes[i];
+    if (!(base > 0) || !(strike > 0)) return { ok: false, why: 'sin precio al abrir la ventana' };
+    const k = strike / base;
+    if (Math.abs(k - 1) > 0.05) return { ok: false, why: 'la fuente gratis difiere más de 5% de Pyth' };
+    return { ok: true, k, closes: closes.map((c) => c * k) };
+  };
 
   // Stop-loss opcional: sale si el bid de tu lado cae pct% bajo tu precio de entrada
   Core.stopHit = function (entry, bid, pct) {
@@ -303,17 +319,18 @@ function makeBot(env, B) {
     'Binance US': async (a) => { const r = await fetch('https://api.binance.us/api/v3/klines?symbol=' + a.sym + 'USDT&interval=1m&limit=60', UA); if (!r.ok) throw new Error(r.status); return (await r.json()).map((x) => [Math.floor(x[0] / 1000), parseFloat(x[4])]); },
     Bitstamp: async (a) => { const r = await fetch('https://www.bitstamp.net/api/v2/ohlc/' + a.sym.toLowerCase() + 'usd/?step=60&limit=60', UA); if (!r.ok) throw new Error(r.status); return ((await r.json()).data.ohlc || []).map((x) => [Number(x.timestamp), parseFloat(x.close)]); },
   };
-  async function getPyth(a) {
-    const to = Math.floor(Date.now() / 1000);
-    const r = await fetch('https://benchmarks.pyth.network/v1/shims/tradingview/history?symbol=' + encodeURIComponent(a.pyth) + '&resolution=1&from=' + (to - 5400) + '&to=' + to, UA);
-    if (!r.ok) throw new Error('Pyth ' + r.status);
-    const j = await r.json(); if (j.s !== 'ok' || !j.c) throw new Error(j.s === 'no_data' ? 'mercado cerrado o sin datos' : (j.errmsg || j.s)); return j.t.map((t, i) => [t, j.c[i]]);
+  async function getHL(a) {
+    const now = Date.now();
+    const r = await fetch('https://api.hyperliquid.xyz/info', { method: 'POST', headers: { 'content-type': 'application/json', 'User-Agent': 'kalshi-bot-nube/1.0' }, body: JSON.stringify({ type: 'candleSnapshot', req: { coin: a.hl, interval: '1m', startTime: now - 5400000, endTime: now } }) });
+    if (!r.ok) throw new Error('Hyperliquid ' + r.status);
+    return Core.hlCloses(await r.json());
   }
   async function getCloses(a) {
-    if (a.pyth) {
-      const c = (await getPyth(a)).filter((x) => isFinite(x[1]) && x[1] > 0).sort((x, y) => x[0] - y[0]);
-      if (c.length < 20) throw new Error('Sin precio de ' + a.sym + ' en Pyth (¿mercado cerrado?)');
-      const t = c.slice(-40); return { closes: t.map((x) => x[1]), t: t.map((x) => x[0]), src: 'Pyth' };
+    if (a.nofeed) throw new Error('Sin fuente gratis de precio para ' + a.name + ' (Pyth cobra)');
+    if (a.hl) {
+      const c = (await getHL(a)).filter((x) => isFinite(x[1]) && x[1] > 0).sort((x, y) => x[0] - y[0]);
+      if (c.length < 20) throw new Error('Sin precio de ' + a.sym + ' en Hyperliquid (¿mercado cerrado?)');
+      const t = c.slice(-40); return { closes: t.map((x) => x[1]), t: t.map((x) => x[0]), src: 'Hyperliquid' };
     }
     const fails = [];
     for (const n of Object.keys(SOURCES)) {
@@ -338,7 +355,7 @@ function makeBot(env, B) {
         const a = Core.ASSETS.find((x) => x.sym === p.sym);
         if (Date.now() >= p.closeMs + 15000) {
           let won = null;
-          if (p.mode === 'sim') {
+          if (p.mode === 'sim' && !a.hl) {
             const { closes, t } = await getCloses(a); let idx = -1; for (let i = 0; i < t.length; i++) if (t[i] * 1000 < p.closeMs) idx = i;
             if (idx < 0) continue; const yes = closes[idx] >= p.strike; won = p.side === 'yes' ? yes : !yes;
           } else {
@@ -386,8 +403,8 @@ function makeBot(env, B) {
     log('COMPRÓ ' + a.sym + ' ' + d.side.toUpperCase() + ' ×' + pos.n + ' a $' + d.price.toFixed(2) + ' (' + d.reason + ')', 'buy');
   }
   async function evalAsset(a, balance) {
-    const { closes, src } = await getCloses(a);
-    const f = Core.features(closes);
+    const { closes, t, src } = await getCloses(a);
+    let f = Core.features(closes);
     const m = await getMarket(a);
     const out = { sym: a.sym, spot: f.last, src, tk: m ? m.ticker : null };
     if (!m) { out.dec = 'Sin mercado abierto'; return out; }
@@ -395,6 +412,11 @@ function makeBot(env, B) {
     const closeMs = new Date(m.close_time).getTime(), secsLeft = (closeMs - Date.now()) / 1000, minLeft = secsLeft / 60, elapsed = 15 - minLeft;
     const yesAsk = px(m, 'yes_ask'), noAsk = px(m, 'no_ask');
     if (isNaN(strike)) { out.dec = 'Sin strike todavía'; return out; }
+    if (a.hl) { // ajusta Hyperliquid al nivel de Pyth usando el strike
+      const rb = Core.rebase(closes, t, strike, closeMs - 900000);
+      if (!rb.ok) { out.dec = 'No opero: ' + rb.why; return out; }
+      f = Core.features(rb.closes); out.spot = f.last;
+    }
     const pr = Core.probYes(f, strike, minLeft);
     const open = D.positions.filter((p) => !p.done && p.mode === mode());
     const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: D.tradesToday, lossStreak: D.lossStreak, windowBlock: winBlock(m.ticker) };

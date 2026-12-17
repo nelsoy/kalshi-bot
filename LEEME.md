@@ -36,8 +36,11 @@ Despliega `proxy-worker.js` en Cloudflare Workers (gratis) y pega su dirección 
 - Si una orden no se llena completa, la app cancela lo que quedó pendiente. Si no se llenó nada, no registra la posición.
 - Después de subir `proxy-worker.js` a GitHub, cópialo también en tu Worker de Cloudflare y pulsa Deploy.
 
-## Commodities (oro, plata, petróleo...)
-No incluidos. Kalshi los liquida con precios de Pyth, que ya exige una llave. Cuando tengas una, se pueden añadir.
+## Novedades v13: materias primas con precio gratis
+- Oro, plata, platino, paladio, petróleo WTI, Brent y gas natural toman el precio de **Hyperliquid** (gratis, sin llave ni proxy).
+- Kalshi liquida con Pyth, que ya cobra. Por eso el bot ajusta Hyperliquid al nivel de Pyth: el strike de cada ventana es el precio de Pyth al abrir, y el bot escala los precios para que coincidan en ese minuto. Si la diferencia pasa de 5 %, no opera.
+- En Simulado, las materias primas se cierran con el resultado oficial de Kalshi.
+- Café queda sin precio (Hyperliquid no lo tiene).
 
 ## Qué NO hace (a diferencia del bot de PC)
 - Solo funciona con la app abierta y la pantalla encendida (un celular no deja correr páginas web en segundo plano).
