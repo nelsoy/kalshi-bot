@@ -167,6 +167,11 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
   <label for="proxy">Proxy para Kalshi (opcional)</label><input id="proxy" placeholder="https://mi-proxy.workers.dev">
   <div class="note">Si el navegador bloquea las llamadas a Kalshi, pon aquí la dirección de tu Worker de Cloudflare.</div>
  </div>
+ <div class="card"><b>🩺 Diagnóstico de conexión</b>
+  <div class="note">Si sale "Failed to fetch", toca aquí: prueba cada fuente de precios y Kalshi desde este celular.</div>
+  <button id="diag" style="width:100%;margin-top:6px">Probar conexiones</button>
+  <pre id="diagOut" class="log" style="white-space:pre-wrap;margin:6px 0 0"></pre>
+ </div>
  <div class="grid"><button class="go" id="save">Guardar ajustes</button><button id="c_reset">Valores de fábrica</button></div>
  <p class="note">Más compras por ventana = más riesgo: cada compra puede perderse completa. Los límites de riesgo siguen aplicando a todas.</p>
  <p class="note">Mantén la app abierta y la pantalla encendida: el celular pausa las páginas en segundo plano.</p>
