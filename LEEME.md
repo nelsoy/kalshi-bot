@@ -54,6 +54,12 @@ Despliega `proxy-worker.js` en Cloudflare Workers (gratis) y pega su dirección 
 - Responde con los datos reales de la nube y del celular, usando la IA gratis de Cloudflare (Workers AI, cuota diaria). No cambia ajustes ni opera.
 - En el Worker hace falta el enlace (binding) de Workers AI con el nombre `AI`.
 
+## Novedades v17: meta por hora y freno de cuenta
+- Modo meta por hora (Ajustes → Estrategia): tamaño fijo por precio para que el plan de 6 ganadas y 2 perdidas por hora deje la meta ($9/h, mínimo $7/h). Nunca sube el tamaño después de perder y respeta los límites de riesgo.
+- Freno de cuenta: si el saldo cae el % elegido (50 % por defecto) desde que se encendió la nube, vende lo abierto y se apaga.
+- Resumen cada 15 minutos en el registro de la nube: neto del ciclo, aciertos del día, saldo y la última hora contra la meta.
+- Tarjeta ☁️ Nube: barra de la última hora contra la meta.
+
 ## Qué NO hace (a diferencia del bot de PC)
 - Solo funciona con la app abierta y la pantalla encendida (un celular no deja correr páginas web en segundo plano).
 - Algunos activos (HYPE, ZEC, BNB, NEAR) pueden no existir en Coinbase: la app mostrará error solo para ese activo.

@@ -113,6 +113,7 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
  <div class="card" id="cloudBox" hidden>
   <b id="cloudSt">☁️ Nube: cargando…</b>
   <div class="note" id="cloudNums"></div>
+  <div id="cloudGoal" hidden style="margin-top:5px"><div class="note" id="cloudGoalTxt"></div><div class="ynbar" style="background:#1d252a"><i id="cloudGoalBar" style="width:0"></i></div><div class="note" id="cloudCycle" style="margin-top:3px"></div></div>
   <div class="grid" style="margin-top:6px"><div><label for="cloudMode">Cuenta de la nube</label><select id="cloudMode"><option value="sim">Simulado</option><option value="demo">Demo Kalshi</option><option value="real">Dinero REAL</option></select></div><div style="display:flex;align-items:flex-end"><button id="cloudRun" class="go" style="width:100%">Encender nube</button></div></div>
   <div class="grid" style="margin-top:6px"><button id="cloudSync">Enviar mis ajustes</button><button id="cloudNow">Revisar ahora</button></div>
   <pre id="cloudLog" class="log" style="white-space:pre-wrap;margin:6px 0 0;max-height:110px"></pre>
@@ -232,6 +233,10 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
    <div><label for="c_maxPositions">Máx. posiciones abiertas</label><input id="c_maxPositions" type="number" step="1" min="1"></div>
    <div><label for="c_maxLossStreak">Parar tras pérdidas seguidas</label><input id="c_maxLossStreak" type="number" step="1" min="1"></div>
    <div><label for="c_minBalance">Saldo mínimo $</label><input id="c_minBalance" type="number" step="1" min="0"></div>
+   <div><label for="c_goalOn">Modo meta por hora</label><select id="c_goalOn"><option value="0">Apagado</option><option value="1">Encendido</option></select></div>
+   <div><label for="c_goalHour">Meta $ por hora</label><input id="c_goalHour" type="number" min="1" step="1"></div>
+   <div><label for="c_goalMinHour">Mínimo $ por hora</label><input id="c_goalMinHour" type="number" min="0" step="1"></div>
+   <div><label for="c_accountStopPct">Freno de cuenta (% de pérdida)</label><input id="c_accountStopPct" type="number" min="0" max="90" step="5"></div>
    <div><label for="c_stopLossOn">Stop-loss</label><select id="c_stopLossOn"><option value="0">Apagado</option><option value="1">Encendido</option></select></div>
    <div><label for="c_stopLossPct">Stop-loss (% de caída)</label><input id="c_stopLossPct" type="number" step="5"></div>
   </div>

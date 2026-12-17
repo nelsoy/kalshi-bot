@@ -79,6 +79,17 @@
     return Math.max(0, Math.min(n, maxContracts));
   };
 
+  // Meta por hora: con el plan de 6 ganadas y 2 perdidas por hora, cuántos contratos hacen falta a este precio.
+  // Es un tamaño FIJO por precio: no aumenta después de perder (eso sería martingala).
+  Core.goalPerContract = function (price, cfg) {
+    const W = cfg.goalWins || 6, L = cfg.goalLosses || 2, f = Core.fee(price, 1);
+    return W * (1 - price) - L * price - (W + L) * f;
+  };
+  Core.goalSize = function (price, cfg) {
+    const per = Core.goalPerContract(price, cfg);
+    return per > 0 ? Math.ceil((cfg.goalHour || 9) / per) : 0;
+  };
+
   // Fases dentro de la ventana de 15 minutos
   Core.phase = function (elapsedMin) {
     if (elapsedMin < 7) return { name: 'Observación', trade: false, mult: 1 };
@@ -112,7 +123,12 @@
     if (state.lossStreak >= cfg.maxLossStreak) return { action: 'skip', reason: 'Racha de pérdidas', edge: e };
     if (state.windowBlock) return { action: 'skip', reason: state.windowBlock, edge: e };
     if (state.alreadyInWindow) return { action: 'skip', reason: 'Ya operaste esta ventana', edge: e };
-    const n = Core.size({ p: e.p, price: e.price, balance, kellyFraction: cfg.kelly, maxContracts: cfg.maxContracts, maxDollars: Math.min(cfg.maxPerTrade, cfg.maxExposure - state.exposure) });
+    let n = Core.size({ p: e.p, price: e.price, balance, kellyFraction: cfg.kelly, maxContracts: cfg.maxContracts, maxDollars: Math.min(cfg.maxPerTrade, cfg.maxExposure - state.exposure) });
+    if (cfg.goalOn) { // modo meta por hora: tamaño fijo según la meta, siempre dentro de los límites (nunca sube tras perder)
+      const g = Core.goalSize(e.price, cfg), cap = Math.floor(Math.min(cfg.maxPerTrade, cfg.maxExposure - state.exposure) / e.price);
+      if (!(g > 0)) return { action: 'skip', reason: 'Meta: a $' + e.price.toFixed(2) + ' el plan 6 ganadas/2 perdidas no deja ganancia', edge: e };
+      n = Math.max(0, Math.min(g, cfg.maxContracts, cap));
+    }
     if (n < 1) return { action: 'skip', reason: 'Tamaño calculado = 0', edge: e };
     return { action: 'buy', side: e.side, price: e.price, contracts: n, edge: e, reason: 'Ventaja ' + (e.net * 100).toFixed(1) + '%' };
   };
@@ -220,6 +236,7 @@
     kelly: 0.2, maxContracts: 10, maxPerTrade: 5, maxExposure: 20,
     maxDailyLoss: 10, maxPositions: 3, stopLossOn: false, stopLossPct: 30, maxTradesPerDay: 20, maxLossStreak: 4, minBalance: 5,
     maxPerWindow: 3, cooldownSec: 90, startMin: 9,
+    goalOn: false, goalHour: 9, goalMinHour: 7, goalWins: 6, goalLosses: 2, accountStopPct: 50,
   };
 
   // ---------- Laboratorio de estrategias ----------

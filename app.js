@@ -419,13 +419,13 @@
   $('edgeTop').onchange = () => { S.cfg.minEdge = Number($('edgeTop').value) / 100; saveS(); log('Ventaja mínima: ' + $('edgeTop').value + '%'); };
 
   const CFG = [ // [campo, escala mostrada]
-    ['startMin', 1], ['maxPerWindow', 1], ['cooldownSec', 1], ['minConfidence', 100], ['minPrice', 1], ['maxPrice', 1], ['maxPositions', 1], ['maxLossStreak', 1], ['kelly', 1], ['minBalance', 1],
+    ['startMin', 1], ['goalHour', 1], ['goalMinHour', 1], ['accountStopPct', 1], ['maxPerWindow', 1], ['cooldownSec', 1], ['minConfidence', 100], ['minPrice', 1], ['maxPrice', 1], ['maxPositions', 1], ['maxLossStreak', 1], ['kelly', 1], ['minBalance', 1],
     ['maxPerTrade', 1], ['maxExposure', 1], ['maxDailyLoss', 1], ['maxContracts', 1], ['maxTradesPerDay', 1], ['stopLossPct', 1]];
   function loadForm() {
     $('s_sound').value = S.sound ? '1' : '0'; $('s_vib').value = S.vib ? '1' : '0'; $('proxy').value = S.proxy; $('edgeTop').value = String(Math.round(S.cfg.minEdge * 100));
     ['demo', 'real'].forEach((env) => { $('kid_' + env).value = keyOf(env).id; $('pem_' + env).value = keyOf(env).pem; $('st_' + env).textContent = hasKey(env) ? 'Llave guardada. Toca Probar conexión.' : 'Sin llave.'; });
     const c = S.cfg; CFG.forEach(([k, m]) => { const el = $('c_' + k); if (el) el.value = Math.round(c[k] * m * 1000) / 1000; });
-    $('c_minEdge').value = Math.round(c.minEdge * 1000) / 10; $('c_stopLossOn').value = c.stopLossOn ? '1' : '0';
+    $('c_minEdge').value = Math.round(c.minEdge * 1000) / 10; $('c_stopLossOn').value = c.stopLossOn ? '1' : '0'; $('c_goalOn').value = c.goalOn ? '1' : '0';
     $('howto').open = !hasKey('demo') && !hasKey('real');
     $('h_mode').value = S.mode; $('cloudUrl').value = cloudCfg().url; $('cloudTok').value = cloudCfg().token;
   }
@@ -436,7 +436,7 @@
     const c = Object.assign({}, S.cfg);
     CFG.forEach(([k, m]) => { const el = $('c_' + k); if (!el) return; const x = Number(el.value); if (el.value !== '' && isFinite(x)) c[k] = x / m; });
     const me = Number($('c_minEdge').value); if (isFinite(me) && me > 0) c.minEdge = me / 100;
-    c.stopLossOn = $('c_stopLossOn').value === '1'; c.maxExposure = Math.min(c.maxExposure, 100); c.maxPerWindow = Math.max(1, Math.round(c.maxPerWindow));
+    c.stopLossOn = $('c_stopLossOn').value === '1'; c.goalOn = $('c_goalOn').value === '1'; c.maxExposure = Math.min(c.maxExposure, 100); c.maxPerWindow = Math.max(1, Math.round(c.maxPerWindow));
     if (c.minPrice >= c.maxPrice) { log('El precio mínimo debe ser menor que el máximo. No guardé.', 'bad'); return; }
     S.cfg = c; saveS(); loadForm(); show(0);
     log('Ajustes guardados. Hasta ' + c.maxPerWindow + ' compra(s) por ventana, espera ' + c.cooldownSec + ' s. Stop-loss: ' + (c.stopLossOn ? c.stopLossPct + '%' : 'apagado'));
@@ -550,6 +550,14 @@
     st.className = c.run ? (stale ? 'bad' : 'ok') : 'warn';
     st.textContent = '☁️ Nube: ' + (c.run ? 'TRABAJANDO' : 'APAGADO') + ' · ' + c.mode.toUpperCase() + (ago != null ? ' · revisó hace ' + (ago < 120 ? ago + ' s' : Math.round(ago / 60) + ' min') : ' · aún no revisa') + (c.run && stale ? ' · revisa el Cron Trigger' : '');
     $('cloudNums').textContent = 'Saldo ' + (c.balance != null ? money(c.balance) : '—') + ' · Ganado +' + money(c.today.won) + ' · Perdido -' + money(c.today.lost) + ' · Neto ' + money(c.today.pnl) + ' · Abiertas ' + c.positions.filter((p) => p.mode === c.mode).length;
+    const g = c.goal, cy = (c.cycles || [])[0];
+    $('cloudGoal').hidden = !g;
+    if (g) {
+      const meta = c.cfg && c.cfg.goalHour || 9, min = c.cfg && c.cfg.goalMinHour || 7, pct = Math.max(0, Math.min(1, (g.lastHour || 0) / meta));
+      $('cloudGoalTxt').textContent = 'Última hora ' + money(g.lastHour || 0) + ' · meta $' + meta + ' (mín. $' + min + ')' + (g.perHour != null ? ' · promedio ' + money(g.perHour) + '/h' : '') + (c.cfg && c.cfg.goalOn ? ' · modo meta ON' : '') + (c.acctStart ? ' · freno si baja de ' + money(c.acctStart * (1 - (c.cfg.accountStopPct || 0) / 100)) : '');
+      const bar = $('cloudGoalBar'); bar.style.width = Math.round(pct * 100) + '%'; bar.style.background = (g.lastHour || 0) >= meta ? 'var(--ok)' : (g.lastHour || 0) >= min ? 'var(--warn)' : 'var(--bad)';
+      $('cloudCycle').textContent = cy ? 'Último ciclo: neto ' + money(cy.net) + ' (' + cy.won + 'G/' + cy.lost + 'P) · aciertos hoy ' + (cy.wrDay == null ? '—' : Math.round(cy.wrDay * 100) + '%') + ' · saldo ' + money(cy.balance) : 'Resumen de ciclo: aparece al terminar la próxima ventana de 15 min.';
+    }
     $('cloudLog').textContent = (c.log || []).slice(0, 6).map((l) => new Date(l.t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) + '  ' + l.m).join('\n') + (c.lastErr ? '\n⚠️ ' + c.lastErr : '');
     $('cloudRun').textContent = c.run ? 'Apagar nube' : 'Encender nube'; $('cloudRun').className = c.run ? 'stop' : 'go';
     if ($('cloudMode') !== document.activeElement) $('cloudMode').value = c.mode;
