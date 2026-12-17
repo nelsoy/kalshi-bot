@@ -40,8 +40,8 @@ label{display:block;margin:8px 0 3px;color:var(--mut);font-size:13px}
 .evt{border-radius:12px;padding:12px 14px;margin:0 0 10px;font-weight:700;font-size:16px;border:2px solid}
 .evt.f-buy{border-color:var(--acc);background:#0f2236;color:var(--acc)}.evt.f-win{border-color:var(--warn);background:#2b2410;color:var(--warn)}.evt.f-loss{border-color:var(--bad);background:#2b1313;color:var(--bad)}
 .hl-buy{background:#0f2236;color:var(--acc);font-weight:700}.hl-win{background:#2b2410;color:var(--warn);font-weight:700}.hl-loss{background:#2b1313;color:var(--bad);font-weight:700}
-.acard.f-buy,.acard.f-win,.acard.f-loss,.evt{animation:blink 1s 4}@keyframes blink{50%{opacity:.45}}
-@media (prefers-reduced-motion:reduce){.acard,.evt{animation:none!important}}
+.blink{animation:blink 1s 4}@keyframes blink{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.blink{animation:none!important}}
 
 /* compacto para celular */
 body{padding:max(8px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) 40px max(10px,env(safe-area-inset-left));font-size:14px}
@@ -129,5 +129,5 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
 </section>
 
 <script src="core.js"></script><script src="app.js"></script>
-<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{})</script>
+<script>if('serviceWorker' in navigator){let r0=false;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!r0){r0=true;location.reload();}});navigator.serviceWorker.register('sw.js').then((r)=>r.update()).catch(()=>{});}</script>
 </body></html>
