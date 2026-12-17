@@ -35,9 +35,41 @@ label{display:block;margin:8px 0 3px;color:var(--mut);font-size:13px}
 .acard .a{display:flex;justify-content:space-between;align-items:center;gap:8px}.acard .a b{font-size:16px}
 .tag{font-size:11px;padding:2px 8px;border-radius:99px;white-space:nowrap}.t1{background:#2b2410;color:var(--warn)}.t2{background:#0f2a21;color:var(--ok)}.t3{background:#1d252a;color:var(--mut)}.t4{background:#2b1313;color:var(--bad)}
 .note{font-size:12px;color:var(--mut)} [hidden]{display:none!important}
+.acard.f-buy{border:2px solid var(--acc);background:#0f2236}.acard.f-win{border:2px solid var(--warn);background:#2b2410}.acard.f-loss{border:2px solid var(--bad);background:#2b1313}
+.tf-buy{background:var(--acc);color:#06182b;font-weight:700}.tf-win{background:var(--warn);color:#2b2410;font-weight:700}.tf-loss{background:var(--bad);color:#2b0a0a;font-weight:700}
+.evt{border-radius:12px;padding:12px 14px;margin:0 0 10px;font-weight:700;font-size:16px;border:2px solid}
+.evt.f-buy{border-color:var(--acc);background:#0f2236;color:var(--acc)}.evt.f-win{border-color:var(--warn);background:#2b2410;color:var(--warn)}.evt.f-loss{border-color:var(--bad);background:#2b1313;color:var(--bad)}
+.hl-buy{background:#0f2236;color:var(--acc);font-weight:700}.hl-win{background:#2b2410;color:var(--warn);font-weight:700}.hl-loss{background:#2b1313;color:var(--bad);font-weight:700}
+.acard.f-buy,.acard.f-win,.acard.f-loss,.evt{animation:blink 1s 4}@keyframes blink{50%{opacity:.45}}
+@media (prefers-reduced-motion:reduce){.acard,.evt{animation:none!important}}
+
+/* compacto para celular */
+body{padding:max(8px,env(safe-area-inset-top)) max(10px,env(safe-area-inset-right)) 40px max(10px,env(safe-area-inset-left));font-size:14px}
+h1{font-size:16px;margin:2px 0 6px}
+.card{padding:8px 10px;margin:6px 0}.card.top{margin-top:0}
+.row{padding:2px 0}label{margin:2px 0 2px;font-size:12px}
+input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
+.big{font-size:20px}.tk{font-size:11px;text-align:right;word-break:break-all}
+.status{padding:8px 10px;margin:0 0 6px}.status b{font-size:15px}
+.evt{padding:8px 10px;margin:0 0 6px;font-size:14px}
+.wbar{margin:5px 0 3px;height:8px}
+.acard .a b{font-size:14px}.acard .mut{font-size:12px!important}
+.chips{gap:4px}.chip{padding:4px 8px;font-size:13px}.note{font-size:11px;margin:3px 0}
+.kv{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 8px;margin:4px 0}.kv small,.sum small{display:block;color:var(--mut);font-size:11px}.kv span{font-variant-numeric:tabular-nums}
+.log{max-height:140px;font-size:11px}
+.sum{position:sticky;top:0;z-index:5;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:0 0 6px;box-shadow:0 4px 10px rgba(0,0,0,.4)}
+.sum b{font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap}.sumx{grid-column:1/-1;margin:2px 0 0;font-size:11px;color:var(--mut)}.sumx b{font-size:11px;color:var(--fg)}
+@media (max-width:360px){.sum b{font-size:13px}}
 </style></head><body>
 <h1><span>Kalshi Bot 15m</span><span id="modeTag" class="pill sim">SIMULADO</span></h1>
-<div class="card" style="margin-top:0">
+<div class="sum" aria-label="Resumen de hoy">
+ <div><small>Saldo</small><b id="bal">—</b></div>
+ <div><small>Ganado hoy</small><b id="won" class="warn">$0.00</b></div>
+ <div><small>Perdido hoy</small><b id="lost" class="bad">$0.00</b></div>
+ <div><small>Neto hoy</small><b id="pnl">$0.00</b></div>
+ <p class="sumx">Abiertas <b id="pos">0</b> · Operaciones hoy <b id="nt">0</b> · Ganadas <b id="nw">0</b> · Perdidas <b id="nl">0</b></p>
+</div>
+<div class="card top">
  <div class="grid">
   <div><label for="modeTop">Cuenta</label><select id="modeTop"><option value="sim">Simulado</option><option value="demo">Demo Kalshi</option><option value="real">Dinero REAL</option></select></div>
   <div><label for="edgeTop">Ventaja mínima</label><select id="edgeTop"><option value="1">1%</option><option value="2">2%</option><option value="3">3%</option><option value="4">4%</option><option value="5">5%</option><option value="6">6%</option><option value="8">8%</option><option value="10">10%</option></select></div>
@@ -48,33 +80,26 @@ label{display:block;margin:8px 0 3px;color:var(--mut);font-size:13px}
 
 <section id="p1">
  <div id="status" class="status pause" role="status" aria-live="polite"><b><span class="dot"></span><span id="stTxt">PAUSADO</span></b><small id="stSub">Solo observo, no opero</small></div>
- <div class="card"><div class="row"><span>Ventana actual (<span id="wsym">BTC</span>)</span><span id="wleft">—</span></div>
+ <div id="evt" class="evt" role="alert" hidden></div>
+ <div class="grid"><button class="go" id="start">Iniciar bot</button><button class="stop" id="kill">Parar todo</button></div>
+ <div class="card"><div class="row"><span>Ventana (<span id="wsym">BTC</span>)</span><span id="wleft">—</span></div>
   <div class="wbar"><i style="width:47%;background:#3a4a52"></i><i style="width:13%;background:#556a74"></i><i style="width:20%;background:var(--ok)"></i><i style="width:13%;background:var(--warn)"></i><i style="width:7%;background:#3a4a52"></i><span class="wmark" id="wmark" style="left:0"></span></div>
-  <div class="lab"><span>Observación</span><span>Activa</span><span>Final</span></div>
   <div class="row"><span>Puede entrar en</span><b id="wenter">—</b></div></div>
  <div id="cards"></div>
  <div class="chips" id="chips"></div>
- <div class="note" style="margin:4px 0">Toca un activo para verlo. La casilla ☑ indica que el bot puede operarlo.</div>
+ <div class="note">Toca un activo para verlo. ☑ = el bot puede operarlo.</div>
  <div class="card">
-  <div class="big" id="spot">—</div>
-  <div class="row"><span>Mercado Kalshi</span><span id="tk">—</span></div>
-  <div class="row"><span>Strike</span><span id="strike">—</span></div>
-  <div class="row"><span>Tiempo restante</span><span id="left">—</span></div>
-  <div class="row"><span>Fase</span><span id="phase">—</span></div>
- </div>
- <div class="card">
-  <div class="row"><span>Prob. SÍ (modelo)</span><span id="pm">—</span></div>
-  <div class="row"><span>SÍ / NO (ask Kalshi)</span><span id="ask">—</span></div>
-  <div class="row"><span>Ventaja neta</span><span id="edge">—</span></div>
+  <div class="row"><b class="big" id="spot">—</b><span id="tk" class="mut tk">—</span></div>
+  <div class="kv">
+   <div><small>Strike</small><span id="strike">—</span></div>
+   <div><small>Tiempo</small><span id="left">—</span></div>
+   <div><small>Fase</small><span id="phase">—</span></div>
+   <div><small>Prob. SÍ</small><span id="pm">—</span></div>
+   <div><small>SÍ / NO</small><span id="ask">—</span></div>
+   <div><small>Ventaja</small><span id="edge">—</span></div>
+  </div>
   <div class="row"><span>Decisión</span><span id="dec">—</span></div>
  </div>
- <div class="card">
-  <div class="row"><span>Saldo</span><span id="bal">—</span></div>
-  <div class="row"><span>P&amp;L hoy</span><span id="pnl">—</span></div>
-  <div class="row"><span>Posiciones abiertas</span><span id="pos">—</span></div>
-  <div class="row"><span>Operaciones hoy</span><span id="nt">0</span></div>
- </div>
- <div class="grid"><button class="go" id="start">Iniciar bot</button><button class="stop" id="kill">Parar todo</button></div>
  <div class="card"><div class="log" id="log"></div></div>
 </section>
 
