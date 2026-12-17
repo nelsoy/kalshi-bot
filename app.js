@@ -327,7 +327,7 @@
     const t = $('modeTag'); t.textContent = S.mode === 'sim' ? 'SIMULADO' : S.mode === 'demo' ? 'DEMO KALSHI' : 'DINERO REAL';
     t.className = 'pill ' + (S.mode === 'sim' ? 'sim' : S.mode === 'demo' ? 'demo' : 'real'); $('modeTop').value = S.mode;
   }
-  function stopBot(msg) { running = false; $('start').textContent = 'Iniciar bot'; if (wake) { try { wake.release(); } catch (e) {} wake = null; } if (msg) log(msg, 'warn'); }
+  function stopBot(msg, keep) { running = false; if (!keep) { S.autoRun = false; saveS(); } $('start').textContent = 'Iniciar bot'; if (wake) { try { wake.release(); } catch (e) {} wake = null; } if (msg) log(msg, 'warn'); }
   function setMode(m) { stopBot(); S.mode = m; view_ = {}; saveS(); paintMode(); log('Cuenta: ' + (m === 'sim' ? 'simulada' : m === 'demo' ? 'demo de Kalshi' : 'DINERO REAL') + '. El bot quedó en pausa.', m === 'real' ? 'bad' : ''); tick(); }
   $('modeTop').onchange = () => {
     const m = $('modeTop').value;
@@ -350,7 +350,7 @@
     const c = S.cfg; CFG.forEach(([k, m]) => { const el = $('c_' + k); if (el) el.value = Math.round(c[k] * m * 1000) / 1000; });
     $('c_minEdge').value = Math.round(c.minEdge * 1000) / 10; $('c_stopLossOn').value = c.stopLossOn ? '1' : '0';
     $('howto').open = !hasKey('demo') && !hasKey('real');
-    $('h_mode').value = S.mode;
+    $('h_mode').value = S.mode; $('cloudUrl').value = cloudCfg().url; $('cloudTok').value = cloudCfg().token;
   }
   function readKeys(env) { S.keys[env] = { id: $('kid_' + env).value.trim(), pem: $('pem_' + env).value.trim() }; keyObj[env] = null; }
   $('save').onclick = () => {
@@ -394,16 +394,66 @@
     };
   });
   function show(i) { [0, 1, 2].forEach((k) => { $('p' + (k + 1)).hidden = i !== k; $('t' + (k + 1)).className = i === k ? 'on' : ''; }); if (i === 2) paintHist(); }
+  // ---------- Bot en la nube ----------
+  let cloudState = null, cloudErr = '';
+  const cloudCfg = () => S.cloud || { url: '', token: '' };
+  const cloudOn = () => !!(cloudState && cloudState.run);
+  async function cloud(path, body) {
+    const c = cloudCfg(); if (!c.url || !c.token) throw new Error('Falta la dirección o la clave de la nube en Ajustes');
+    const r = await fetch(c.url.replace(/\/$/, '') + path, { method: body ? 'POST' : 'GET', headers: { 'x-token': c.token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || ('Error ' + r.status)); return j;
+  }
+  async function cloudPoll() {
+    if (!cloudCfg().url || !cloudCfg().token) { cloudState = null; paintCloud(); return; }
+    try { cloudState = await cloud('/estado'); cloudErr = ''; } catch (e) { cloudErr = e.message; }
+    paintCloud(); if (!$('p3').hidden) paintHist();
+  }
+  function paintCloud() {
+    const box = $('cloudBox'); const conf = !!(cloudCfg().url && cloudCfg().token); box.hidden = !conf; if (!conf) return;
+    const c = cloudState, st = $('cloudSt');
+    if (cloudErr && !c) { st.className = 'bad'; st.textContent = '☁️ Nube: sin conexión · ' + cloudErr; return; }
+    if (!c) { st.textContent = '☁️ Nube: cargando…'; return; }
+    const ago = c.lastRun ? Math.round((Date.now() - c.lastRun) / 1000) : null;
+    const stale = ago == null || ago > 150;
+    st.className = c.run ? (stale ? 'bad' : 'ok') : 'warn';
+    st.textContent = '☁️ Nube: ' + (c.run ? 'TRABAJANDO' : 'APAGADO') + ' · ' + c.mode.toUpperCase() + (ago != null ? ' · revisó hace ' + (ago < 120 ? ago + ' s' : Math.round(ago / 60) + ' min') : ' · aún no revisa') + (c.run && stale ? ' · revisa el Cron Trigger' : '');
+    $('cloudNums').textContent = 'Saldo ' + (c.balance != null ? money(c.balance) : '—') + ' · Ganado +' + money(c.today.won) + ' · Perdido -' + money(c.today.lost) + ' · Neto ' + money(c.today.pnl) + ' · Abiertas ' + c.positions.filter((p) => p.mode === c.mode).length;
+    $('cloudLog').textContent = (c.log || []).slice(0, 6).map((l) => new Date(l.t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) + '  ' + l.m).join('\n') + (c.lastErr ? '\n⚠️ ' + c.lastErr : '');
+    $('cloudRun').textContent = c.run ? 'Apagar nube' : 'Encender nube'; $('cloudRun').className = c.run ? 'stop' : 'go';
+    if ($('cloudMode') !== document.activeElement) $('cloudMode').value = c.mode;
+  }
+  $('cloudRun').onclick = async () => {
+    try {
+      if (!cloudOn()) {
+        if (running) stopBot('Pausé el bot del celular para que la nube opere sola.');
+        const m = $('cloudMode').value;
+        if (m === 'real' && !confirm('El bot de la NUBE va a operar con DINERO REAL las 24 horas, aunque el celular esté apagado. ¿Seguro?')) return;
+        cloudState = await cloud('/control', { run: true, mode: m, assets: S.assets, cfg: S.cfg });
+        log('☁️ Nube encendida (' + m.toUpperCase() + ') con tus ajustes y activos de este celular.', 'ok');
+      } else { cloudState = await cloud('/control', { run: false }); log('☁️ Nube apagada.', 'warn'); }
+    } catch (e) { log('☁️ ' + e.message, 'bad'); }
+    paintCloud();
+  };
+  $('cloudSync').onclick = async () => { try { cloudState = await cloud('/control', { assets: S.assets, cfg: S.cfg }); log('☁️ Ajustes y activos enviados a la nube.', 'ok'); } catch (e) { log('☁️ ' + e.message, 'bad'); } paintCloud(); };
+  $('cloudNow').onclick = async () => { $('cloudNow').disabled = true; try { cloudState = await cloud('/ahora', {}); } catch (e) { log('☁️ ' + e.message, 'bad'); } $('cloudNow').disabled = false; paintCloud(); };
+  $('cloudTest').onclick = async () => {
+    S.cloud = { url: $('cloudUrl').value.trim(), token: $('cloudTok').value.trim() }; saveS(); const st = $('cloudTestSt'); st.className = 'note'; st.textContent = 'Probando…';
+    try {
+      const s = await cloud('/estado'); cloudState = s;
+      st.className = 'note ok'; st.textContent = '✅ Conectado a la nube (' + s.version + '). Llaves: Demo ' + (s.hasKeys.demo ? '✅' : '—') + ' · Real ' + (s.hasKeys.real ? '✅' : '—') + ' · Dinero real ' + (s.allowReal ? 'permitido' : 'bloqueado');
+    } catch (e) { st.className = 'note bad'; st.textContent = '❌ ' + e.message + (/fetch/i.test(e.message) ? ' · Revisa la dirección del Worker.' : ''); }
+    paintCloud();
+  };
   // ---------- Historial ----------
   const hh = (t) => { const d = new Date(t); return d.toLocaleDateString(undefined, { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }); };
   function histRows() {
-    const per = $('h_per').value, md = $('h_mode').value, now = new Date();
+    const per = $('h_per').value, md = $('h_mode').value, now = new Date(), src = $('h_src').value === 'nube' && cloudState ? cloudState.history : (D.history || []);
     const from = per === 'hoy' ? new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() : per === '7d' ? Date.now() - 7 * 86400e3 : 0;
-    return (D.history || []).filter((r) => r.end >= from && (md === 'todas' || r.mode === md));
+    return src.filter((r) => r.end >= from && (md === 'todas' || r.mode === md));
   }
   function paintHist() {
     const rows = histRows(), md = $('h_mode').value;
-    const open = D.positions.filter((p) => !p.done && (md === 'todas' || p.mode === md));
+    const open = ($('h_src').value === 'nube' && cloudState ? cloudState.positions : D.positions).filter((p) => !p.done && (md === 'todas' || p.mode === md));
     const w = rows.filter((r) => r.pnl >= 0), l = rows.filter((r) => r.pnl < 0);
     const sum = (xs, f) => xs.reduce((s, r) => s + f(r), 0);
     const inv = sum(rows, (r) => r.inv), net = sum(rows, (r) => r.pnl);
@@ -417,7 +467,7 @@
     rows.forEach((r) => tr([hh(r.at), r.sym + ' ' + r.side.toUpperCase() + ' ×' + r.n + ' @' + r.price.toFixed(2) + (r.why === 'STOP-LOSS' ? ' · stop' : '') + (md === 'todas' ? ' · ' + r.mode : ''), money(r.inv), (r.pnl >= 0 ? '+' : '') + money(r.pnl)], r.pnl >= 0 ? 'r-win' : 'r-loss'));
     $('h_empty').hidden = rows.length + open.length > 0;
   }
-  $('t3').onclick = () => show(2); $('h_per').onchange = paintHist; $('h_mode').onchange = paintHist;
+  $('t3').onclick = () => show(2); $('h_per').onchange = paintHist; $('h_mode').onchange = paintHist; $('h_src').onchange = () => { if ($('h_src').value === 'nube') { if (cloudState) $('h_mode').value = cloudState.mode; cloudPoll(); } paintHist(); };
   $('h_csv').onclick = () => {
     const rows = histRows(); const head = 'inicio,fin,cuenta,activo,lado,contratos,precio,invertido,resultado,ganancia_perdida';
     const csv = [head].concat(rows.map((r) => [new Date(r.at).toISOString(), new Date(r.end).toISOString(), r.mode, r.sym, r.side, r.n, r.price, r.inv, r.why, r.pnl].join(','))).join('\n');
@@ -429,7 +479,8 @@
     if (running) { stopBot('Bot en pausa (solo observa).'); return; }
     if (S.mode !== 'sim' && !hasKey(envOf())) { log('Falta la llave ' + envOf().toUpperCase() + ' en Ajustes → Conectar con Kalshi.', 'bad'); show(1); return; }
     if (!Object.keys(S.assets).some((k) => S.assets[k])) { log('Marca al menos un activo (casilla).', 'warn'); return; }
-    running = true; $('start').textContent = 'Pausar bot'; beep(660, 100); try { if (S.vib && navigator.vibrate) navigator.vibrate(60); } catch (e) {} paintLive(); log(tag() + 'Bot iniciado. Mantén la app abierta con la pantalla encendida.', 'ok');
+    if (cloudOn()) { log('El bot de la nube está TRABAJANDO. Apágalo primero (Panel → ☁️ Nube) para no operar dos veces.', 'bad'); return; }
+    running = true; S.autoRun = S.mode !== 'real'; saveS(); $('start').textContent = 'Pausar bot'; beep(660, 100); try { if (S.vib && navigator.vibrate) navigator.vibrate(60); } catch (e) {} paintLive(); log(tag() + 'Bot iniciado. Mantén la app abierta con la pantalla encendida.', 'ok');
     try { if (navigator.wakeLock) wake = await navigator.wakeLock.request('screen'); } catch (e) { log('No pude mantener la pantalla encendida: actívalo tú en Android.', 'warn'); }
   };
   document.addEventListener('visibilitychange', async () => {
@@ -440,6 +491,8 @@
   $('kill').onclick = () => stopBot('PARADO. No se enviarán más órdenes.');
 
   loadForm(); chips(); paintMode(); rollDay(); show(0);
-  log('Listo. Cuenta ' + S.mode + '. Solo opera tras pulsar Iniciar.');
+  if (S.autoRun && S.mode !== 'real') { log('El bot estaba encendido: lo reactivo solo.', 'ok'); setTimeout(() => { if (!running) $('start').onclick(); }, 1500); }
+  else log('Listo. Cuenta ' + S.mode + '. Solo opera tras pulsar Iniciar.');
   tick(); setInterval(tick, 6000); setInterval(paintLive, 1000);
+  cloudPoll(); setInterval(() => { if (document.visibilityState === 'visible') cloudPoll(); }, 20000);
 })();
