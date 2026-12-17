@@ -64,6 +64,10 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
 .howto{margin:6px 0;font-size:13px}.howto ol{padding-left:18px;margin:6px 0}.howto li{margin:4px 0}
 .filebtn{display:block;text-align:center;border:1px dashed var(--acc);color:var(--acc);border-radius:8px;padding:9px;margin-top:6px;cursor:pointer;font-size:13px}
 .note.ok{color:var(--ok)}.note.bad{color:var(--bad)}
+.hsum{position:static;grid-template-columns:repeat(4,1fr)}
+.htab{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}.htab th{text-align:left;color:var(--mut);font-weight:500;padding:4px 3px;border-bottom:1px solid var(--line)}
+.htab td{padding:5px 3px;border-bottom:1px solid var(--line);vertical-align:top}.htab td:nth-child(3),.htab td:nth-child(4),.htab th:nth-child(3),.htab th:nth-child(4){text-align:right;white-space:nowrap}
+.r-win td:last-child{color:var(--warn);font-weight:700}.r-loss td:last-child{color:var(--bad);font-weight:700}.r-open td{color:var(--acc)}.r-open td:last-child{font-weight:700}
 </style></head><body>
 <h1><span>Kalshi Bot 15m</span><span id="modeTag" class="pill sim">SIMULADO</span></h1>
 <div class="sum" aria-label="Resumen de hoy">
@@ -80,7 +84,7 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
  </div>
  <div id="realBox" hidden><label for="realOk">Dinero real: escribe REAL para confirmar</label><div class="grid"><input id="realOk" autocomplete="off"><button id="realBtn" class="stop">Activar real</button></div></div>
 </div>
-<div class="tabs"><button id="t1" class="on">Panel</button><button id="t2">Ajustes</button></div>
+<div class="tabs"><button id="t1" class="on">Panel</button><button id="t3">Historial</button><button id="t2">Ajustes</button></div>
 
 <section id="p1">
  <div id="status" class="status pause" role="status" aria-live="polite"><b><span class="dot"></span><span id="stTxt">PAUSADO</span></b><small id="stSub">Solo observo, no opero</small></div>
@@ -107,6 +111,29 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
  <div class="card"><div class="log" id="log"></div></div>
 </section>
 
+<section id="p3" hidden>
+ <div class="card">
+  <div class="grid">
+   <div><label for="h_per">Periodo</label><select id="h_per"><option value="hoy">Hoy</option><option value="7d">Últimos 7 días</option><option value="todo">Todo</option></select></div>
+   <div><label for="h_mode">Cuenta</label><select id="h_mode"><option value="sim">Simulado</option><option value="demo">Demo Kalshi</option><option value="real">Dinero REAL</option><option value="todas">Todas</option></select></div>
+  </div>
+ </div>
+ <div class="sum hsum" aria-label="Resumen del historial">
+  <div><small>Operaciones</small><b id="h_ops">0</b></div>
+  <div><small>Aciertos</small><b id="h_rate">—</b></div>
+  <div><small>Invertido</small><b id="h_inv">$0.00</b></div>
+  <div><small>Rendimiento</small><b id="h_roi">—</b></div>
+  <div><small>Ganado</small><b id="h_won" class="warn">$0.00</b></div>
+  <div><small>Perdido</small><b id="h_lost" class="bad">$0.00</b></div>
+  <div style="grid-column:span 2"><small>Ganancia neta</small><b id="h_net">$0.00</b></div>
+ </div>
+ <div class="card" style="padding:4px 6px">
+  <table class="htab"><thead><tr><th>Hora</th><th>Operación</th><th>Invertido</th><th>Resultado</th></tr></thead><tbody id="h_body"></tbody></table>
+  <p id="h_empty" class="note" style="text-align:center;padding:10px">Todavía no hay operaciones en este periodo.</p>
+ </div>
+ <div class="grid"><button id="h_csv">Descargar (CSV)</button><button id="h_clear" class="stop">Borrar historial</button></div>
+ <p class="note">Hora = cuándo compró. Invertido = lo que pagó más la comisión estimada. Resultado = ganancia o pérdida ya con comisiones. Las operaciones de antes de esta versión no aparecen.</p>
+</section>
 <section id="p2" hidden>
  <div class="card"><b>🔑 Conectar con Kalshi</b>
   <details id="howto" class="howto"><summary>¿Cómo conecto mi cuenta? (instrucciones)</summary>
