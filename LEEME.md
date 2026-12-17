@@ -24,6 +24,18 @@ Despliega `proxy-worker.js` en Cloudflare Workers (gratis) y pega su dirección 
 - Selector de cuenta arriba: Simulado, Demo Kalshi o Dinero REAL (pide escribir REAL; al reabrir la app vuelve a Simulado).
 - Pide a Android que no apague la pantalla mientras el bot está iniciado.
 
+## Novedades v3
+- Barra de estado: TRABAJANDO (verde, con latido), PAUSADO (amarillo) o ERROR / SIN REVISAR (rojo, con el motivo).
+- Barra de la ventana de 15 minutos con la fase y cuánto falta para poder entrar.
+- Una tarjeta por activo marcado, con lo que está haciendo y su ganancia o pérdida actual.
+- Sonido y vibración al comprar, ganar, perder o saltar el stop-loss (se apagan en Ajustes).
+- Aviso si la app estuvo fuera de pantalla y el bot dejó de revisar.
+
+## Novedades v4
+- El proxy (`proxy-worker.js`) usa `api.elections.kalshi.com` para dinero real, solo reenvía los encabezados de Kalshi y permite DELETE. La app usa la misma dirección.
+- Si una orden no se llena completa, la app cancela lo que quedó pendiente. Si no se llenó nada, no registra la posición.
+- Después de subir `proxy-worker.js` a GitHub, cópialo también en tu Worker de Cloudflare y pulsa Deploy.
+
 ## Commodities (oro, plata, petróleo...)
 No incluidos. Kalshi los liquida con precios de Pyth, que ya exige una llave. Cuando tengas una, se pueden añadir.
 
@@ -32,7 +44,7 @@ No incluidos. Kalshi los liquida con precios de Pyth, que ya exige una llave. Cu
 - Algunos activos (HYPE, ZEC, BNB, NEAR) pueden no existir en Coinbase: la app mostrará error solo para ese activo.
 - El precio de Coinbase es una aproximación: Kalshi liquida con promedios de CF Benchmarks.
 - No usa Bybit, Chainlink ni los 16 señales: usa precio de Coinbase, momentum, RSI y volatilidad.
-- No tiene stop-loss ni toma de ganancias: mantiene hasta el cierre.
+- Stop-loss opcional (apagado por defecto); no tiene toma de ganancias: si no salta el stop, mantiene hasta el cierre.
 - Comisión estimada con la fórmula 0.07·P·(1−P); la real puede variar.
 
 ## Riesgos
