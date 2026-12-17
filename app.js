@@ -10,11 +10,21 @@
   let D = store.get('kbot.data', { simBalance: 100, positions: [], day: '', dayPnl: {}, tradesToday: 0, lossStreak: 0, windows: {} });
   if (typeof D.dayPnl !== 'object') D.dayPnl = {};
   let lastOk = 0, hiddenAt = 0, bgNote = '', audio = null;
+  // Resaltado de eventos: azul al comprar, amarillo si ganó, rojo si perdió
+  const flash = {}; let lastEvt = null;
+  const FLASH_MS = 120000;
+  function mark(sym, kind, text) { const e = { sym, kind, text, until: Date.now() + FLASH_MS }; flash[sym] = e; lastEvt = e; }
   let view = 'BTC', running = false, busy = false, keyObj = null, lastErr = {}, wake = null, view_ = {};
   const today = () => new Date().toISOString().slice(0, 10);
   const save = () => store.set('kbot.data', D);
   const pnlToday = () => D.dayPnl[S.mode] || 0;
-  const addPnl = (x) => { D.dayPnl[S.mode] = pnlToday() + x; };
+  const addPnl = (x) => {
+    D.dayPnl[S.mode] = pnlToday() + x;
+    const k = x >= 0 ? 'dayWon' : 'dayLost', n = x >= 0 ? 'nWon' : 'nLost';
+    if (typeof D[k] !== 'object') D[k] = {}; if (typeof D[n] !== 'object') D[n] = {};
+    D[k][S.mode] = (D[k][S.mode] || 0) + Math.abs(x); D[n][S.mode] = (D[n][S.mode] || 0) + 1;
+  };
+  const dayOf = (k) => (D[k] && D[k][S.mode]) || 0;
   const log = (t, cls) => { const el = $('log'); const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = new Date().toLocaleTimeString() + '  ' + t; el.prepend(d); while (el.children.length > 80) el.removeChild(el.lastChild); };
   const money = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2);
   const tag = () => (S.mode === 'sim' ? '[SIM] ' : S.mode === 'demo' ? '[DEMO] ' : '[REAL] ');
@@ -33,7 +43,7 @@
     else if (kind === 'win') { beep(784, 150); beep(988, 150, 0.2); beep(1175, 250, 0.4); try { if (S.vib && navigator.vibrate) navigator.vibrate([100, 60, 100, 60, 200]); } catch (e) {} }
     else { beep(300, 450); beep(220, 500, 0.5); try { if (S.vib && navigator.vibrate) navigator.vibrate([400, 100, 400]); } catch (e) {} }
   }
-  function rollDay() { if (D.day !== today()) { D.day = today(); D.dayPnl = {}; D.tradesToday = 0; D.lossStreak = 0; D.windows = {}; save(); } }
+  function rollDay() { if (D.day !== today()) { D.day = today(); D.dayPnl = {}; D.dayWon = {}; D.dayLost = {}; D.nWon = {}; D.nLost = {}; D.tradesToday = 0; D.lossStreak = 0; D.windows = {}; save(); } }
 
   // ---------- Kalshi ----------
   const envOf = () => (S.mode === 'real' ? 'real' : 'demo');
@@ -80,7 +90,9 @@
   function finish(p, pnl, why) {
     p.done = true; p.pnl = pnl; addPnl(pnl); D.lossStreak = pnl < 0 ? D.lossStreak + 1 : 0;
     if (p.mode === 'sim') D.simBalance += pnl;
-    log(tag() + why + ' ' + p.sym + ' ' + p.side.toUpperCase() + ' ' + money(pnl), pnl >= 0 ? 'ok' : 'bad'); alertUser(pnl >= 0 ? 'win' : 'loss'); save();
+    const won = pnl >= 0, txt = why + ' ' + p.sym + ' ' + p.side.toUpperCase() + ' ' + money(pnl);
+    mark(p.sym, won ? 'win' : 'loss', (won ? '✅ ' : '❌ ') + 'VENDIÓ · ' + txt);
+    log(tag() + txt, won ? 'hl-win' : 'hl-loss'); alertUser(won ? 'win' : 'loss'); save();
   }
   async function manage() {
     const mine = D.positions.filter((p) => !p.done && p.mode === S.mode);
@@ -172,7 +184,8 @@
       }
       D.positions.push(pos); D.tradesToday++; save();
       alertUser('buy');
-      log(tag() + 'Compra ' + a.sym + ' ' + d.side.toUpperCase() + ' x' + pos.n + ' @ ' + d.price.toFixed(2) + ' (' + d.reason + ')', 'ok');
+      mark(a.sym, 'buy', '🛒 COMPRÓ ' + a.sym + ' ' + d.side.toUpperCase() + ' ×' + pos.n + ' a $' + d.price.toFixed(2));
+      log(tag() + 'Compra ' + a.sym + ' ' + d.side.toUpperCase() + ' x' + pos.n + ' @ ' + d.price.toFixed(2) + ' (' + d.reason + ')', 'hl-buy');
     } catch (e) { log('Orden falló: ' + e.message, 'bad'); save(); }
   }
 
@@ -190,6 +203,8 @@
     $('dec').textContent = v.err || v.dec || '—';
     $('bal').textContent = money(balance);
     const p = pnlToday(); $('pnl').textContent = money(p); $('pnl').className = p < 0 ? 'bad' : 'ok';
+    $('won').textContent = '+' + money(dayOf('dayWon')); $('lost').textContent = '-' + money(dayOf('dayLost'));
+    $('nw').textContent = dayOf('nWon'); $('nl').textContent = dayOf('nLost');
     $('pos').textContent = D.positions.filter((x) => !x.done && x.mode === S.mode).length; $('nt').textContent = D.tradesToday;
     cardsPaint(); paintLive();
   }
@@ -204,6 +219,9 @@
     else if (running) { cls = 'run'; t = 'TRABAJANDO'; sub = 'Buscando entrada en ' + on + (ago != null ? ' · revisó hace ' + ago + ' s' : '') + bgNote; }
     else { cls = 'pause'; t = 'PAUSADO'; sub = 'Solo observo, no opero' + (ago != null ? ' · revisó hace ' + ago + ' s' : ''); }
     st.className = 'status ' + cls; $('stTxt').textContent = t; $('stSub').textContent = sub;
+    const ev = $('evt');
+    if (lastEvt && Date.now() < lastEvt.until) { ev.hidden = false; ev.className = 'evt f-' + lastEvt.kind; ev.textContent = lastEvt.text + ' · hace ' + Math.round((Date.now() - (lastEvt.until - FLASH_MS)) / 1000) + ' s'; }
+    else ev.hidden = true;
     const v = view_[view] || {}; $('wsym').textContent = view;
     if (v.secsLeft != null) {
       const el = Math.max(0, Math.min(15, v.elapsed)); $('wmark').style.left = 'calc(' + (el / 15 * 100) + '% - 1px)';
@@ -226,6 +244,8 @@
       } else if (v.dec) {
         line = v.dec; tag = v.dec.indexOf('COMPRAR') === 0 ? 't2' : (v.dec.indexOf('Fase') === 0 ? 't3' : 't1'); tt = v.dec.indexOf('COMPRAR') === 0 ? 'ENTRANDO' : (v.dec.indexOf('Fase') === 0 ? 'OBSERVANDO' : 'ESPERANDO');
       }
+      const fl = flash[a.sym];
+      if (fl && Date.now() < fl.until) { c.className += ' f-' + fl.kind; tag = 'tf-' + fl.kind; tt = fl.kind === 'buy' ? 'COMPRÓ' : fl.kind === 'win' ? 'GANÓ' : 'PERDIÓ'; if (fl.kind !== 'buy' || !pos) line = fl.text; }
       const top = document.createElement('div'); top.className = 'a';
       const b = document.createElement('b'); b.textContent = a.sym + (v.spot ? ' $' + v.spot.toLocaleString(undefined, { maximumFractionDigits: 4 }) : '');
       const g = document.createElement('span'); g.className = 'tag ' + tag; g.textContent = tt; top.appendChild(b); top.appendChild(g);
