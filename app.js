@@ -200,6 +200,8 @@
               }
             }
             finish(p, Core.pnlExit(p.price, bid, n), 'TOMA DE GANANCIA');
+            // la compra cerrada con ganancia no cuenta para el límite por ventana: queda libre para otra entrada (la espera entre compras sigue)
+            const w = winOf(p.ticker); if (w.n > 0) { D.windows[p.ticker] = { n: w.n - 1, last: w.last }; save(); log(tag() + p.sym + ': vendida con ganancia, queda libre para otra compra en esta ventana.'); }
           } else if (S.cfg.stopLossOn && bid > 0 && Core.stopHit(p.price, bid, S.cfg.stopLossPct)) {
             if (p.mode !== 'sim') {
               const body = orderV2(p.ticker, 'sell', p.side, p.n, Math.max(0.01, bid - 0.01));

@@ -81,3 +81,6 @@ Despliega `proxy-worker.js` en Cloudflare Workers (gratis) y pega su dirección 
 ## Novedades v18: toma de ganancia
 - Ajustes → "Toma de ganancia" (encendida por defecto) y "% neto" (10 por defecto): vende el contrato antes del cierre cuando la ganancia, ya descontadas las comisiones de compra y venta, llega a ese % de lo invertido.
 - Si la venta no se llena, sigue abierta y lo intenta de nuevo en el siguiente ciclo.
+
+## Novedades v19
+- Una compra vendida por toma de ganancia ya no cuenta para el límite de compras por ventana: el bot puede volver a entrar en esa misma ventana (respetando la espera entre compras, el minuto de inicio y los demás límites).
