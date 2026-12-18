@@ -77,3 +77,7 @@ Despliega `proxy-worker.js` en Cloudflare Workers (gratis) y pega su dirección 
 - Ajustes → "Al terminar REAL, seguir en" (Demo / Simulado / Nada) y "Meta del día en REAL $" (0 = sin meta).
 - Los contadores de operaciones del día y racha de pérdidas ahora son separados por cuenta.
 - Solo aplica al bot de la app; el bot de la nube no cambia.
+
+## Novedades v18: toma de ganancia
+- Ajustes → "Toma de ganancia" (encendida por defecto) y "% neto" (10 por defecto): vende el contrato antes del cierre cuando la ganancia, ya descontadas las comisiones de compra y venta, llega a ese % de lo invertido.
+- Si la venta no se llena, sigue abierta y lo intenta de nuevo en el siguiente ciclo.

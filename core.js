@@ -226,6 +226,11 @@
     if (!(pct > 0) || !(bid >= 0)) return false;
     return bid <= entry * (1 - pct / 100) + 1e-9;
   };
+  // Toma de ganancia: vende si al precio de venta (bid) la ganancia NETA (ya con comisiones) llega a pct% de lo invertido
+  Core.tpHit = function (entry, bid, n, pct) {
+    if (!(pct > 0) || !(bid > 0) || !(entry > 0)) return false;
+    return Core.pnlExit(entry, bid, n) >= entry * n * pct / 100 - 1e-9;
+  };
   // P&L con comisión de entrada y de salida
   Core.pnlExit = function (entry, exit, n) {
     return (exit - entry) * n - Core.fee(entry, n) - Core.fee(exit, n);
@@ -236,7 +241,7 @@
     kelly: 0.2, maxContracts: 10, maxPerTrade: 5, maxExposure: 20,
     maxDailyLoss: 10, maxPositions: 3, stopLossOn: false, stopLossPct: 30, maxTradesPerDay: 20, maxLossStreak: 4, minBalance: 5,
     maxPerWindow: 3, cooldownSec: 90, startMin: 9,
-    goalOn: false, goalHour: 9, goalMinHour: 7, goalWins: 6, goalLosses: 2, accountStopPct: 50, afterReal: 'demo', realGoalDay: 0,
+    goalOn: false, goalHour: 9, goalMinHour: 7, goalWins: 6, goalLosses: 2, accountStopPct: 50, afterReal: 'demo', realGoalDay: 0, tpOn: true, tpPct: 10,
   };
 
   // ---------- Laboratorio de estrategias ----------

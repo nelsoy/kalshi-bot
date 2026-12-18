@@ -185,10 +185,22 @@
             if (res !== 'yes' && res !== 'no') continue; won = p.side === res;
           }
           finish(p, Core.pnlExit(p.price, won ? 1 : 0, p.n) + (won ? Core.fee(1, p.n) : 0), won ? 'GANÓ' : 'PERDIÓ');
-        } else if (S.cfg.stopLossOn && Date.now() < p.closeMs - 20000) { // stop-loss opcional
+        } else if ((S.cfg.stopLossOn || S.cfg.tpOn) && Date.now() < p.closeMs - 20000) { // toma de ganancia y stop-loss opcionales
           const j = await pub('/trade-api/v2/markets/' + p.ticker); const m = j.market || {};
           const bid = px(m, p.side + '_bid');
-          if (bid > 0 && Core.stopHit(p.price, bid, S.cfg.stopLossPct)) {
+          if (S.cfg.tpOn && Core.tpHit(p.price, bid, p.n, S.cfg.tpPct)) {
+            let n = p.n;
+            if (p.mode !== 'sim') {
+              const r = await kreq('POST', ORDERS_V2, orderV2(p.ticker, 'sell', p.side, p.n, bid), true);
+              const o = r.order || r || {};
+              const filled = o.fill_count != null ? parseFloat(o.fill_count) : (o.fill_count_fp != null ? parseFloat(o.fill_count_fp) : null);
+              if (filled === 0) continue; // no se vendió: sigue abierta y lo intenta en el próximo ciclo
+              if (filled != null && filled > 0 && filled < p.n) { // venta parcial: registra lo vendido y deja el resto abierto
+                const rest = Object.assign({}, p, { n: p.n - filled }); D.positions.push(rest); n = filled; p.n = filled;
+              }
+            }
+            finish(p, Core.pnlExit(p.price, bid, n), 'TOMA DE GANANCIA');
+          } else if (S.cfg.stopLossOn && bid > 0 && Core.stopHit(p.price, bid, S.cfg.stopLossPct)) {
             if (p.mode !== 'sim') {
               const body = orderV2(p.ticker, 'sell', p.side, p.n, Math.max(0.01, bid - 0.01));
               await kreq('POST', ORDERS_V2, body, true);
@@ -459,12 +471,12 @@
 
   const CFG = [ // [campo, escala mostrada]
     ['startMin', 1], ['goalHour', 1], ['goalMinHour', 1], ['accountStopPct', 1], ['maxPerWindow', 1], ['cooldownSec', 1], ['minConfidence', 100], ['minPrice', 1], ['maxPrice', 1], ['maxPositions', 1], ['maxLossStreak', 1], ['kelly', 1], ['minBalance', 1],
-    ['maxPerTrade', 1], ['maxExposure', 1], ['maxDailyLoss', 1], ['maxContracts', 1], ['maxTradesPerDay', 1], ['stopLossPct', 1], ['realGoalDay', 1]];
+    ['maxPerTrade', 1], ['maxExposure', 1], ['maxDailyLoss', 1], ['maxContracts', 1], ['maxTradesPerDay', 1], ['stopLossPct', 1], ['realGoalDay', 1], ['tpPct', 1]];
   function loadForm() {
     $('s_sound').value = S.sound ? '1' : '0'; $('s_vib').value = S.vib ? '1' : '0'; $('proxy').value = S.proxy; $('edgeTop').value = String(Math.round(S.cfg.minEdge * 100));
     ['demo', 'real'].forEach((env) => { $('kid_' + env).value = keyOf(env).id; $('pem_' + env).value = keyOf(env).pem; $('st_' + env).textContent = hasKey(env) ? 'Llave guardada. Toca Probar conexión.' : 'Sin llave.'; });
     const c = S.cfg; CFG.forEach(([k, m]) => { const el = $('c_' + k); if (el) el.value = Math.round(c[k] * m * 1000) / 1000; });
-    $('c_minEdge').value = Math.round(c.minEdge * 1000) / 10; $('c_stopLossOn').value = c.stopLossOn ? '1' : '0'; $('c_goalOn').value = c.goalOn ? '1' : '0'; $('c_afterReal').value = c.afterReal || 'demo';
+    $('c_minEdge').value = Math.round(c.minEdge * 1000) / 10; $('c_stopLossOn').value = c.stopLossOn ? '1' : '0'; $('c_tpOn').value = c.tpOn ? '1' : '0'; $('c_goalOn').value = c.goalOn ? '1' : '0'; $('c_afterReal').value = c.afterReal || 'demo';
     $('howto').open = !hasKey('demo') && !hasKey('real');
     $('h_mode').value = S.mode; $('cloudUrl').value = cloudCfg().url; $('cloudTok').value = cloudCfg().token;
   }
@@ -475,10 +487,10 @@
     const c = Object.assign({}, S.cfg);
     CFG.forEach(([k, m]) => { const el = $('c_' + k); if (!el) return; const x = Number(el.value); if (el.value !== '' && isFinite(x)) c[k] = x / m; });
     const me = Number($('c_minEdge').value); if (isFinite(me) && me > 0) c.minEdge = me / 100;
-    c.stopLossOn = $('c_stopLossOn').value === '1'; c.goalOn = $('c_goalOn').value === '1'; c.afterReal = $('c_afterReal').value; c.maxExposure = Math.min(c.maxExposure, 100); c.maxPerWindow = Math.max(1, Math.round(c.maxPerWindow));
+    c.stopLossOn = $('c_stopLossOn').value === '1'; c.tpOn = $('c_tpOn').value === '1'; c.goalOn = $('c_goalOn').value === '1'; c.afterReal = $('c_afterReal').value; c.maxExposure = Math.min(c.maxExposure, 100); c.maxPerWindow = Math.max(1, Math.round(c.maxPerWindow));
     if (c.minPrice >= c.maxPrice) { log('El precio mínimo debe ser menor que el máximo. No guardé.', 'bad'); return; }
     S.cfg = c; saveS(); loadForm(); show(0);
-    log('Ajustes guardados. Hasta ' + c.maxPerWindow + ' compra(s) por ventana, espera ' + c.cooldownSec + ' s. Stop-loss: ' + (c.stopLossOn ? c.stopLossPct + '%' : 'apagado'));
+    log('Ajustes guardados. Hasta ' + c.maxPerWindow + ' compra(s) por ventana, espera ' + c.cooldownSec + ' s. Toma de ganancia: ' + (c.tpOn ? c.tpPct + '%' : 'apagada') + '. Stop-loss: ' + (c.stopLossOn ? c.stopLossPct + '%' : 'apagado'));
   };
   $('diag').onclick = async () => {
     const out = $('diagOut'); out.textContent = 'Probando…';
