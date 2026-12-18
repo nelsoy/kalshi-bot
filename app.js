@@ -14,6 +14,9 @@
   if (S.mode === 'real') S.mode = 'sim'; // el modo real siempre se confirma de nuevo al abrir la app
   let D = store.get('kbot.data', { simBalance: 100, positions: [], day: '', dayPnl: {}, tradesToday: 0, lossStreak: 0, windows: {} });
   if (typeof D.dayPnl !== 'object') D.dayPnl = {};
+  // Contadores por cuenta (sim / demo / real), para que los límites de REAL no frenen la demo y al revés
+  if (typeof D.tradesToday !== 'object' || !D.tradesToday) D.tradesToday = {};
+  if (typeof D.lossStreak !== 'object' || !D.lossStreak) D.lossStreak = {};
   let lastOk = 0, hiddenAt = 0, bgNote = '', audio = null;
   // Resaltado de eventos: azul al comprar, amarillo si ganó, rojo si perdió
   // Se guarda en el teléfono para que no se pierda al cerrar o recargar la app
@@ -29,6 +32,7 @@
   const today = () => new Date().toISOString().slice(0, 10);
   const save = () => store.set('kbot.data', D);
   const pnlToday = () => D.dayPnl[S.mode] || 0;
+  const cnt = (k, m) => D[k][m || S.mode] || 0;
   const addPnl = (x) => {
     D.dayPnl[S.mode] = pnlToday() + x;
     const k = x >= 0 ? 'dayWon' : 'dayLost', n = x >= 0 ? 'nWon' : 'nLost';
@@ -54,7 +58,7 @@
     else if (kind === 'win') { beep(784, 150); beep(988, 150, 0.2); beep(1175, 250, 0.4); try { if (S.vib && navigator.vibrate) navigator.vibrate([100, 60, 100, 60, 200]); } catch (e) {} }
     else { beep(300, 450); beep(220, 500, 0.5); try { if (S.vib && navigator.vibrate) navigator.vibrate([400, 100, 400]); } catch (e) {} }
   }
-  function rollDay() { if (D.day !== today()) { D.day = today(); D.dayPnl = {}; D.dayWon = {}; D.dayLost = {}; D.nWon = {}; D.nLost = {}; D.tradesToday = 0; D.lossStreak = 0; D.windows = {}; save(); } }
+  function rollDay() { if (D.day !== today()) { D.day = today(); D.dayPnl = {}; D.dayWon = {}; D.dayLost = {}; D.nWon = {}; D.nLost = {}; D.tradesToday = {}; D.lossStreak = {}; D.windows = {}; save(); } }
 
   // ---------- Kalshi ----------
   const envOf = () => (S.mode === 'real' ? 'real' : 'demo');
@@ -160,7 +164,7 @@
     if (!Array.isArray(D.history)) D.history = [];
     D.history.unshift({ at: p.at || (p.closeMs - 900000), end: Date.now(), sym: p.sym, side: p.side, n: p.n, price: p.price, inv: +(p.n * p.price + Core.fee(p.price, p.n)).toFixed(2), pnl: +pnl.toFixed(2), why, mode: p.mode, ticker: p.ticker });
     if (D.history.length > 1000) D.history.length = 1000;
-    p.done = true; p.pnl = pnl; addPnl(pnl); D.lossStreak = pnl < 0 ? D.lossStreak + 1 : 0;
+    p.done = true; p.pnl = pnl; addPnl(pnl); D.lossStreak[p.mode] = pnl < 0 ? cnt('lossStreak', p.mode) + 1 : 0;
     if (p.mode === 'sim') D.simBalance += pnl;
     const won = pnl >= 0, txt = why + ' ' + p.sym + ' ' + p.side.toUpperCase() + ' ' + money(pnl);
     mark(p.sym, won ? 'win' : 'loss', (won ? '✅ ' : '❌ ') + 'VENDIÓ · ' + txt);
@@ -227,25 +231,60 @@
     }
     const pr = Core.probYes(f, strike, minLeft); out.pm = pr.p;
     const open = D.positions.filter((p) => !p.done && p.mode === S.mode);
-    const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: D.tradesToday, lossStreak: D.lossStreak, windowBlock: winBlock(m.ticker) };
+    const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: cnt('tradesToday'), lossStreak: cnt('lossStreak'), windowBlock: winBlock(m.ticker) };
     const d = Core.decide({ pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft, state, balance }, S.cfg);
     const e = d.edge || Core.edge(pr.p, yesAsk, noAsk); out.edge = e;
     out.dec = d.action === 'buy' ? 'COMPRAR ' + d.side.toUpperCase() + ' x' + d.contracts : d.reason;
-    if (running && S.assets[a.sym] && d.action === 'buy') await place(a, m, d, strike, closeMs);
+    if (running && S.assets[a.sym] && d.action === 'buy' && !(S.mode === 'real' && realEnd)) await place(a, m, d, strike, closeMs);
     return out;
   }
   async function tick() {
     if (busy) return; busy = true;
     try {
       rollDay();
-      let balance = 0; try { balance = await getBalance(); } catch (e) { note('saldo', e.message); }
+      let balance = 0, balOk = false; try { balance = await getBalance(); balOk = true; } catch (e) { note('saldo', e.message); }
       const syms = ASSETS.filter((a) => S.assets[a.sym] || a.sym === view);
       for (const a of syms) {
         try { view_[a.sym] = await evalAsset(a, balance); lastErr[a.sym] = ''; track(view_[a.sym]); } catch (e) { note(a.sym, e.message); view_[a.sym] = { sym: a.sym, err: e.message }; }
       }
       await manage();
+      checkRealEnd(balance, balOk);
       lastOk = Date.now(); paint(balance);
     } finally { busy = false; }
+  }
+  // ---------- Fin de la sesión REAL → sigue en Demo / Simulado ----------
+  // Cuando REAL termina (meta del día, pérdida diaria, racha, límite de operaciones, saldo mínimo o freno de cuenta),
+  // deja de comprar, espera que cierren las posiciones reales y pasa solo a Demo (o Simulado) para seguir juntando resultados.
+  let realEnd = '', realStart = null, realWaitLog = 0;
+  function realEndReason(balance, balOk) {
+    const c = S.cfg, pnl = pnlToday();
+    if (Number(c.realGoalDay) > 0 && pnl >= Number(c.realGoalDay)) return 'meta del día cumplida (' + money(pnl) + ')';
+    if (pnl <= -c.maxDailyLoss) return 'pérdida diaria máxima (' + money(pnl) + ')';
+    if (cnt('lossStreak') >= c.maxLossStreak) return cnt('lossStreak') + ' pérdidas seguidas';
+    if (cnt('tradesToday') >= c.maxTradesPerDay) return 'límite de ' + c.maxTradesPerDay + ' operaciones del día';
+    if (balOk && balance > 0 && balance < c.minBalance) return 'saldo bajo el mínimo (' + money(balance) + ')';
+    const pct = Number(c.accountStopPct) || 0;
+    if (balOk && pct > 0 && realStart > 0 && balance < realStart * (1 - pct / 100)) return 'freno de cuenta (−' + pct + '% desde ' + money(realStart) + ')';
+    return '';
+  }
+  function checkRealEnd(balance, balOk) {
+    if (S.mode !== 'real' || !running) { realEnd = ''; realStart = null; return; }
+    if (balOk && balance > 0 && realStart == null) realStart = balance;
+    const after = S.cfg.afterReal || 'demo';
+    if (after === 'off') return;
+    if (!realEnd) {
+      realEnd = realEndReason(balance, balOk);
+      if (!realEnd) return;
+      log('🏁 REAL terminó: ' + realEnd + '. Ya no compro más en real.', 'warn'); alertUser(pnlToday() >= 0 ? 'win' : 'loss');
+    }
+    const open = D.positions.filter((p) => !p.done && p.mode === 'real').length;
+    if (open > 0) { if (Date.now() - realWaitLog > 60000) { realWaitLog = Date.now(); log('Espero que cierren ' + open + ' posición(es) REAL antes de pasar a ' + (after === 'sim' ? 'Simulado' : 'Demo') + '.'); } return; }
+    const to = after === 'demo' && hasKey('demo') ? 'demo' : 'sim';
+    if (after === 'demo' && to === 'sim') log('No hay llave DEMO guardada: paso a Simulado.', 'warn');
+    const why = realEnd; realEnd = ''; realStart = null;
+    setMode(to);
+    log('🔁 Cambio automático: REAL terminó (' + why + '). Sigo en ' + (to === 'demo' ? 'DEMO' : 'SIMULADO') + ' para juntar más resultados.', 'ok');
+    setTimeout(() => { if (!running && S.mode === to) $('start').onclick(); }, 1500);
   }
   async function place(a, m, d, strike, closeMs) {
     const w0 = winOf(m.ticker); D.windows[m.ticker] = { n: w0.n + 1, last: Date.now() };
@@ -261,7 +300,7 @@
         if (filled === 0) { log(tag() + 'La orden no se llenó; no abrí posición.', 'warn'); save(); return; }
         if (filled != null && filled > 0) pos.n = filled;
       }
-      D.positions.push(pos); D.tradesToday++; save();
+      D.positions.push(pos); D.tradesToday[pos.mode] = cnt('tradesToday', pos.mode) + 1; save();
       alertUser('buy');
       mark(a.sym, 'buy', '🛒 COMPRÓ ' + a.sym + ' ' + d.side.toUpperCase() + ' ×' + pos.n + ' a $' + d.price.toFixed(2));
       log(tag() + 'Compra ' + a.sym + ' ' + d.side.toUpperCase() + ' x' + pos.n + ' @ ' + d.price.toFixed(2) + ' (' + d.reason + ')', 'hl-buy');
@@ -327,7 +366,7 @@
     const p = pnlToday(); $('pnl').textContent = money(p); $('pnl').className = p < 0 ? 'bad' : 'ok';
     $('won').textContent = '+' + money(dayOf('dayWon')); $('lost').textContent = '-' + money(dayOf('dayLost'));
     $('nw').textContent = dayOf('nWon'); $('nl').textContent = dayOf('nLost');
-    $('pos').textContent = D.positions.filter((x) => !x.done && x.mode === S.mode).length; $('nt').textContent = D.tradesToday;
+    $('pos').textContent = D.positions.filter((x) => !x.done && x.mode === S.mode).length; $('nt').textContent = cnt('tradesToday');
     cardsPaint(); paintLive();
   }
   const FASES = [[7, 'Observación'], [9, 'Confirmación'], [12, 'Activa'], [14, 'Tardía'], [15, 'Final']];
@@ -420,12 +459,12 @@
 
   const CFG = [ // [campo, escala mostrada]
     ['startMin', 1], ['goalHour', 1], ['goalMinHour', 1], ['accountStopPct', 1], ['maxPerWindow', 1], ['cooldownSec', 1], ['minConfidence', 100], ['minPrice', 1], ['maxPrice', 1], ['maxPositions', 1], ['maxLossStreak', 1], ['kelly', 1], ['minBalance', 1],
-    ['maxPerTrade', 1], ['maxExposure', 1], ['maxDailyLoss', 1], ['maxContracts', 1], ['maxTradesPerDay', 1], ['stopLossPct', 1]];
+    ['maxPerTrade', 1], ['maxExposure', 1], ['maxDailyLoss', 1], ['maxContracts', 1], ['maxTradesPerDay', 1], ['stopLossPct', 1], ['realGoalDay', 1]];
   function loadForm() {
     $('s_sound').value = S.sound ? '1' : '0'; $('s_vib').value = S.vib ? '1' : '0'; $('proxy').value = S.proxy; $('edgeTop').value = String(Math.round(S.cfg.minEdge * 100));
     ['demo', 'real'].forEach((env) => { $('kid_' + env).value = keyOf(env).id; $('pem_' + env).value = keyOf(env).pem; $('st_' + env).textContent = hasKey(env) ? 'Llave guardada. Toca Probar conexión.' : 'Sin llave.'; });
     const c = S.cfg; CFG.forEach(([k, m]) => { const el = $('c_' + k); if (el) el.value = Math.round(c[k] * m * 1000) / 1000; });
-    $('c_minEdge').value = Math.round(c.minEdge * 1000) / 10; $('c_stopLossOn').value = c.stopLossOn ? '1' : '0'; $('c_goalOn').value = c.goalOn ? '1' : '0';
+    $('c_minEdge').value = Math.round(c.minEdge * 1000) / 10; $('c_stopLossOn').value = c.stopLossOn ? '1' : '0'; $('c_goalOn').value = c.goalOn ? '1' : '0'; $('c_afterReal').value = c.afterReal || 'demo';
     $('howto').open = !hasKey('demo') && !hasKey('real');
     $('h_mode').value = S.mode; $('cloudUrl').value = cloudCfg().url; $('cloudTok').value = cloudCfg().token;
   }
@@ -436,7 +475,7 @@
     const c = Object.assign({}, S.cfg);
     CFG.forEach(([k, m]) => { const el = $('c_' + k); if (!el) return; const x = Number(el.value); if (el.value !== '' && isFinite(x)) c[k] = x / m; });
     const me = Number($('c_minEdge').value); if (isFinite(me) && me > 0) c.minEdge = me / 100;
-    c.stopLossOn = $('c_stopLossOn').value === '1'; c.goalOn = $('c_goalOn').value === '1'; c.maxExposure = Math.min(c.maxExposure, 100); c.maxPerWindow = Math.max(1, Math.round(c.maxPerWindow));
+    c.stopLossOn = $('c_stopLossOn').value === '1'; c.goalOn = $('c_goalOn').value === '1'; c.afterReal = $('c_afterReal').value; c.maxExposure = Math.min(c.maxExposure, 100); c.maxPerWindow = Math.max(1, Math.round(c.maxPerWindow));
     if (c.minPrice >= c.maxPrice) { log('El precio mínimo debe ser menor que el máximo. No guardé.', 'bad'); return; }
     S.cfg = c; saveS(); loadForm(); show(0);
     log('Ajustes guardados. Hasta ' + c.maxPerWindow + ' compra(s) por ventana, espera ' + c.cooldownSec + ' s. Stop-loss: ' + (c.stopLossOn ? c.stopLossPct + '%' : 'apagado'));

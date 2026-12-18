@@ -71,3 +71,9 @@ Despliega `proxy-worker.js` en Cloudflare Workers (gratis) y pega su dirección 
 ## Riesgos
 - Cada operación puede perderse completa. El modelo no está probado con dinero real.
 - La llave privada queda guardada en el navegador del celular. Usa una llave sin permiso de retiros.
+
+## Novedades v17: al terminar REAL sigue en Demo
+- Cuando la sesión REAL termina (meta del día, pérdida diaria, racha de pérdidas, límite de operaciones, saldo mínimo o freno de cuenta), el bot deja de comprar en real, espera que cierren las posiciones reales y pasa solo a **Demo** (o Simulado si no hay llave demo) para seguir juntando resultados.
+- Ajustes → "Al terminar REAL, seguir en" (Demo / Simulado / Nada) y "Meta del día en REAL $" (0 = sin meta).
+- Los contadores de operaciones del día y racha de pérdidas ahora son separados por cuenta.
+- Solo aplica al bot de la app; el bot de la nube no cambia.

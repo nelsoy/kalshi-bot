@@ -1,5 +1,5 @@
 // Red primero: siempre intenta bajar la versión más nueva; usa la copia guardada solo sin internet.
-const V = 'kbot-v16', FILES = ['./', './index.html', './core.js', './app.js', './manifest.json', './icon.svg'];
+const V = 'kbot-v17', FILES = ['./', './index.html', './core.js', './app.js', './manifest.json', './icon.svg'];
 self.addEventListener('install', (e) => e.waitUntil(
   caches.open(V).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())
 ));
