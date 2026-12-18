@@ -228,6 +228,11 @@
     if (!(pct > 0) || !(bid >= 0)) return false;
     return bid <= entry * (1 - pct / 100) + 1e-9;
   };
+  // Toma de ganancia: vende si al precio de venta (bid) la ganancia NETA (ya con comisiones) llega a pct% de lo invertido
+  Core.tpHit = function (entry, bid, n, pct) {
+    if (!(pct > 0) || !(bid > 0) || !(entry > 0)) return false;
+    return Core.pnlExit(entry, bid, n) >= entry * n * pct / 100 - 1e-9;
+  };
   // P&L con comisión de entrada y de salida
   Core.pnlExit = function (entry, exit, n) {
     return (exit - entry) * n - Core.fee(entry, n) - Core.fee(exit, n);
@@ -238,7 +243,7 @@
     kelly: 0.2, maxContracts: 10, maxPerTrade: 5, maxExposure: 20,
     maxDailyLoss: 10, maxPositions: 3, stopLossOn: false, stopLossPct: 30, maxTradesPerDay: 20, maxLossStreak: 4, minBalance: 5,
     maxPerWindow: 3, cooldownSec: 90, startMin: 9,
-    goalOn: false, goalHour: 9, goalMinHour: 7, goalWins: 6, goalLosses: 2, accountStopPct: 50,
+    goalOn: false, goalHour: 9, goalMinHour: 7, goalWins: 6, goalLosses: 2, accountStopPct: 50, afterReal: 'demo', realGoalDay: 0, tpOn: true, tpPct: 10,
   };
 
   // ---------- Laboratorio de estrategias ----------
@@ -282,7 +287,7 @@
 //   ALLOW_REAL = "si" solo si aceptas que el bot de la nube use dinero real.
 const Core = globalThis.Core;
 const BASE = { demo: 'https://external-api.demo.kalshi.co', real: 'https://api.elections.kalshi.com' };
-const VERSION = 'nube-4';
+const VERSION = 'nube-5';
 const money = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2);
 const today = () => new Date().toISOString().slice(0, 10);
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,x-token', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
@@ -312,12 +317,16 @@ function makeBot(env, B) {
   const keyObj = {};
   const log = (t, cls) => { D.log.unshift({ t: Date.now(), m: '[' + mode().toUpperCase() + '] ' + t, c: cls || '' }); if (D.log.length > 80) D.log.length = 80; };
   const pnlToday = () => D.dayPnl[mode()] || 0;
+  // contadores por cuenta (sim / demo / real)
+  if (typeof D.tradesToday !== 'object' || !D.tradesToday) D.tradesToday = {};
+  if (typeof D.lossStreak !== 'object' || !D.lossStreak) D.lossStreak = {};
+  const cnt = (k, m) => D[k][m || mode()] || 0;
   function addPnl(x) {
     const m = mode(); D.dayPnl[m] = pnlToday() + x;
     const k = x >= 0 ? 'dayWon' : 'dayLost', n = x >= 0 ? 'nWon' : 'nLost';
     D[k][m] = (D[k][m] || 0) + Math.abs(x); D[n][m] = (D[n][m] || 0) + 1;
   }
-  function rollDay() { if (D.day !== today()) { D.day = today(); D.dayStart = Date.now(); D.dayPnl = {}; D.dayWon = {}; D.dayLost = {}; D.nWon = {}; D.nLost = {}; D.tradesToday = 0; D.lossStreak = 0; D.windows = {}; } }
+  function rollDay() { if (D.day !== today()) { D.day = today(); D.dayStart = Date.now(); D.dayPnl = {}; D.dayWon = {}; D.dayLost = {}; D.nWon = {}; D.nLost = {}; D.tradesToday = {}; D.lossStreak = {}; D.windows = {}; } }
 
   async function kreq(method, path, body, signed) {
     const e = envOf(), headers = { 'Content-Type': 'application/json', 'User-Agent': 'kalshi-bot-nube/1.0', Accept: 'application/json' };
@@ -393,9 +402,9 @@ function makeBot(env, B) {
   function finish(p, pnl, why) {
     D.history.unshift({ at: p.at || (p.closeMs - 900000), end: Date.now(), sym: p.sym, side: p.side, n: p.n, price: p.price, inv: +(p.n * p.price + Core.fee(p.price, p.n)).toFixed(2), pnl: +pnl.toFixed(2), why, mode: p.mode, ticker: p.ticker });
     if (D.history.length > 1000) D.history.length = 1000;
-    p.done = true; p.pnl = pnl; addPnl(pnl); D.lossStreak = pnl < 0 ? D.lossStreak + 1 : 0;
+    p.done = true; p.pnl = pnl; addPnl(pnl); D.lossStreak[p.mode] = pnl < 0 ? cnt('lossStreak', p.mode) + 1 : 0;
     if (p.mode === 'sim') D.simBalance += pnl;
-    log((pnl >= 0 ? 'GANÓ ' : 'PERDIÓ ') + (why === 'STOP-LOSS' ? '(stop-loss) ' : '') + p.sym + ' ' + p.side.toUpperCase() + ' ' + money(pnl), pnl >= 0 ? 'win' : 'loss');
+    log((pnl >= 0 ? 'GANÓ ' : 'PERDIÓ ') + (why === 'STOP-LOSS' ? '(stop-loss) ' : why === 'TOMA DE GANANCIA' ? '(toma de ganancia) ' : '') + p.sym + ' ' + p.side.toUpperCase() + ' ' + money(pnl), pnl >= 0 ? 'win' : 'loss');
   }
   async function manage() {
     for (const p of D.positions.filter((x) => !x.done && x.mode === mode())) {
@@ -411,10 +420,22 @@ function makeBot(env, B) {
             if (res !== 'yes' && res !== 'no') continue; won = p.side === res;
           }
           finish(p, Core.pnlExit(p.price, won ? 1 : 0, p.n) + (won ? Core.fee(1, p.n) : 0), won ? 'GANÓ' : 'PERDIÓ');
-        } else if (S.cfg.stopLossOn && Date.now() < p.closeMs - 20000) {
+        } else if ((S.cfg.stopLossOn || S.cfg.tpOn) && Date.now() < p.closeMs - 20000) { // toma de ganancia y stop-loss
           const j = await pub('/trade-api/v2/markets/' + p.ticker); const m = j.market || {};
           const bid = px(m, p.side + '_bid');
-          if (bid > 0 && Core.stopHit(p.price, bid, S.cfg.stopLossPct)) {
+          if (S.cfg.tpOn && Core.tpHit(p.price, bid, p.n, S.cfg.tpPct)) {
+            let n = p.n;
+            if (p.mode !== 'sim') {
+              const r = await kreq('POST', ORDERS_V2, orderV2(p.ticker, 'sell', p.side, p.n, bid), true);
+              const o = r.order || r || {};
+              const filled = o.fill_count != null ? parseFloat(o.fill_count) : (o.fill_count_fp != null ? parseFloat(o.fill_count_fp) : null);
+              if (filled === 0) continue; // no se vendió: lo intenta en el próximo minuto
+              if (filled != null && filled > 0 && filled < p.n) { D.positions.push(Object.assign({}, p, { n: p.n - filled })); n = filled; p.n = filled; }
+            }
+            finish(p, Core.pnlExit(p.price, bid, n), 'TOMA DE GANANCIA');
+            // la compra cerrada con ganancia libera su cupo en la ventana (la espera entre compras sigue)
+            const w = winOf(p.ticker); if (w.n > 0) D.windows[p.ticker] = { n: w.n - 1, last: w.last };
+          } else if (S.cfg.stopLossOn && bid > 0 && Core.stopHit(p.price, bid, S.cfg.stopLossPct)) {
             if (p.mode !== 'sim') {
               const body = orderV2(p.ticker, 'sell', p.side, p.n, Math.max(0.01, bid - 0.01));
               await kreq('POST', ORDERS_V2, body, true);
@@ -447,7 +468,7 @@ function makeBot(env, B) {
       if (filled === 0) { log('La orden de ' + a.sym + ' no se llenó; no abrí posición.', 'warn'); return; }
       if (filled != null && filled > 0) pos.n = filled;
     }
-    D.positions.push(pos); D.tradesToday++;
+    D.positions.push(pos); D.tradesToday[pos.mode] = cnt('tradesToday', pos.mode) + 1;
     log('COMPRÓ ' + a.sym + ' ' + d.side.toUpperCase() + ' ×' + pos.n + ' a $' + d.price.toFixed(2) + ' (' + d.reason + ')', 'buy');
   }
   // ---------- Laboratorio: 27 estrategias virtuales a la vez (1 contrato, sin dinero) ----------
@@ -501,10 +522,10 @@ function makeBot(env, B) {
     const pr = Core.probYes(f, strike, minLeft);
     try { labObserve(a, m, closeMs, { pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft }); } catch (e) { D.lastErr = 'lab: ' + e.message; }
     const open = D.positions.filter((p) => !p.done && p.mode === mode());
-    const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: D.tradesToday, lossStreak: D.lossStreak, windowBlock: winBlock(m.ticker) };
+    const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: cnt('tradesToday'), lossStreak: cnt('lossStreak'), windowBlock: winBlock(m.ticker) };
     const d = Core.decide({ pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft, state, balance }, S.cfg);
     Object.assign(out, { strike, secsLeft: Math.round(secsLeft), pYes: +pr.p.toFixed(3), yesAsk, noAsk, dec: d.action === 'buy' ? 'COMPRAR ' + d.side.toUpperCase() + ' ×' + d.contracts : d.reason });
-    if (S.run && S.assets[a.sym] && d.action === 'buy') await place(a, m, d, strike, closeMs);
+    if (S.run && S.assets[a.sym] && d.action === 'buy' && !(mode() === 'real' && D.realEnd)) await place(a, m, d, strike, closeMs);
     return out;
   }
   // ---------- Freno de cuenta, resumen por ciclo y meta por hora ----------
@@ -526,7 +547,31 @@ function makeBot(env, B) {
     const eq = equity(balance), floor = D.acct[m] * (1 - pct / 100);
     if (eq > floor) return false;
     log('🛑 FRENO DE CUENTA: el saldo bajó a ' + money(eq) + ' (inicial ' + money(D.acct[m]) + ', límite −' + pct + '%). Vendo lo abierto y me apago.', 'bad');
-    await sellAll('FRENO DE CUENTA'); S.run = false; D.acct[m] = 0; return true;
+    await sellAll('FRENO DE CUENTA'); D.acct[m] = 0;
+    if (m === 'real' && (S.cfg.afterReal || 'demo') !== 'off') { D.realEnd = 'freno de cuenta (−' + pct + '%)'; return false; } // sigue en Demo / Simulado
+    S.run = false; return true;
+  }
+  // ---------- Fin de la sesión REAL → sigue en Demo / Simulado ----------
+  const hasKey = (e) => { const k = keyOf(e); return !!(k.id && k.pem); };
+  function realEndReason(balance, balOk) {
+    const c = S.cfg, pnl = pnlToday();
+    if (Number(c.realGoalDay) > 0 && pnl >= Number(c.realGoalDay)) return 'meta del día cumplida (' + money(pnl) + ')';
+    if (pnl <= -c.maxDailyLoss) return 'pérdida diaria máxima (' + money(pnl) + ')';
+    if (cnt('lossStreak') >= c.maxLossStreak) return cnt('lossStreak') + ' pérdidas seguidas';
+    if (cnt('tradesToday') >= c.maxTradesPerDay) return 'límite de ' + c.maxTradesPerDay + ' operaciones del día';
+    if (balOk && balance > 0 && balance < c.minBalance) return 'saldo bajo el mínimo (' + money(balance) + ')';
+    return '';
+  }
+  function checkRealEnd(balance, balOk) {
+    if (mode() !== 'real' || !S.run) { D.realEnd = ''; return; }
+    const after = S.cfg.afterReal || 'demo';
+    if (after === 'off') { D.realEnd = ''; return; }
+    if (!D.realEnd) { D.realEnd = realEndReason(balance, balOk); if (!D.realEnd) return; log('🏁 REAL terminó: ' + D.realEnd + '. Ya no compro más en real.', 'warn'); }
+    const open = D.positions.filter((p) => !p.done && p.mode === 'real').length;
+    if (open > 0) return; // espera que cierren las posiciones reales
+    const to = after === 'demo' && hasKey('demo') ? 'demo' : 'sim', why = D.realEnd;
+    D.realEnd = ''; S.mode = to; if (D.acct) D.acct[to] = 0; if (D.runSince) D.runSince[to] = 0;
+    log('🔁 Cambio automático: REAL terminó (' + why + '). Sigo en ' + (to === 'demo' ? 'DEMO' : 'SIMULADO') + ' para juntar más resultados.' + (after === 'demo' && to === 'sim' ? ' (No hay llave DEMO en el Worker.)' : ''), 'info');
   }
   function hourStats() {
     const m = mode(), now = Date.now(), h = D.history.filter((x) => x.mode === m && x.end);
@@ -552,8 +597,8 @@ function makeBot(env, B) {
   }
   async function tick() {
     rollDay();
-    let balance = 0;
-    try { balance = await getBalance(); D.balance = balance; } catch (e) { D.lastErr = 'saldo: ' + e.message; }
+    let balance = 0, balOk = false;
+    try { balance = await getBalance(); D.balance = balance; balOk = true; } catch (e) { D.lastErr = 'saldo: ' + e.message; }
     if (!D.runSince) D.runSince = {};
     if (S.run && !D.runSince[mode()]) D.runSince[mode()] = Date.now();
     if (!S.run) D.runSince[mode()] = 0;
@@ -564,6 +609,7 @@ function makeBot(env, B) {
       try { D.view[a.sym] = await evalAsset(a, balance); } catch (e) { D.view[a.sym] = { sym: a.sym, err: String(e.message || e).slice(0, 200) }; }
     }
     await manage();
+    checkRealEnd(balance, balOk);
     try { await labSettle(); } catch (e) { D.lastErr = 'lab: ' + e.message; }
     D.lastRun = Date.now(); D.mode = mode();
   }
@@ -580,7 +626,7 @@ function summary(env, B) {
     version: VERSION, run: S.run, mode: m, assets: S.assets, cfg: S.cfg, allowReal: env.ALLOW_REAL === 'si',
     hasKeys: { demo: !!(env.KALSHI_KEY_ID_DEMO && env.KALSHI_PRIVATE_KEY_DEMO), real: !!(env.KALSHI_KEY_ID_REAL && env.KALSHI_PRIVATE_KEY_REAL) },
     lastRun: D.lastRun, lastErr: D.lastErr, balance: m === 'sim' ? D.simBalance : D.balance,
-    today: { pnl: D.dayPnl[m] || 0, won: D.dayWon[m] || 0, lost: D.dayLost[m] || 0, nWon: D.nWon[m] || 0, nLost: D.nLost[m] || 0, trades: D.tradesToday },
+    today: { pnl: D.dayPnl[m] || 0, won: D.dayWon[m] || 0, lost: D.dayLost[m] || 0, nWon: D.nWon[m] || 0, nLost: D.nLost[m] || 0, trades: (D.tradesToday && D.tradesToday[m]) || 0 },
     lab: S.lab !== false, cycles: (D.cycles || []).slice(0, 12), acctStart: D.acct ? D.acct[m] || 0 : 0,
     goal: (function () { try { return makeBot(env, B).hourStats(); } catch (e) { return null; } })(), labPending: D.labs && D.labs[m === 'demo' ? 'demo' : 'real'] ? D.labs[m === 'demo' ? 'demo' : 'real'].pend.length : 0,
     positions: D.positions.filter((p) => !p.done), history: D.history.slice(0, 300), log: D.log.slice(0, 40), view: D.view || {},
@@ -612,7 +658,7 @@ function chatContext(env, B, local) {
   lines.push('AHORA: ' + hora(Date.now()) + ' (hora de Houston).');
   lines.push('BOT DE LA NUBE: ' + (s.run ? 'ENCENDIDO' : 'APAGADO') + ', cuenta ' + s.mode + ', saldo ' + money(s.balance || 0) + ', última revisión ' + hora(s.lastRun) + (s.lastErr ? ', último error: ' + s.lastErr : '') + '.');
   lines.push('Activos marcados en la nube: ' + Object.keys(s.assets || {}).filter((k) => s.assets[k]).join(', '));
-  lines.push('Ajustes de la nube: inicio minuto ' + c.startMin + ', ventaja mínima ' + Math.round((c.minEdge || 0) * 1000) / 10 + '%, confianza mínima ' + Math.round((c.minConfidence || 0) * 100) + '%, precio ' + c.minPrice + '–' + c.maxPrice + ', compras por ventana ' + c.maxPerWindow + ', espera ' + c.cooldownSec + ' s, Kelly ' + c.kelly + ', máx. $' + c.maxPerTrade + ' por compra, exposición máx. $' + c.maxExposure + ', pérdida diaria máx. $' + c.maxDailyLoss + ', posiciones máx. ' + c.maxPositions + ', racha máx. ' + c.maxLossStreak + ', stop-loss ' + (c.stopLossOn ? c.stopLossPct + '%' : 'apagado') + '.');
+  lines.push('Ajustes de la nube: inicio minuto ' + c.startMin + ', ventaja mínima ' + Math.round((c.minEdge || 0) * 1000) / 10 + '%, confianza mínima ' + Math.round((c.minConfidence || 0) * 100) + '%, precio ' + c.minPrice + '–' + c.maxPrice + ', compras por ventana ' + c.maxPerWindow + ', espera ' + c.cooldownSec + ' s, Kelly ' + c.kelly + ', máx. $' + c.maxPerTrade + ' por compra, exposición máx. $' + c.maxExposure + ', pérdida diaria máx. $' + c.maxDailyLoss + ', posiciones máx. ' + c.maxPositions + ', racha máx. ' + c.maxLossStreak + ', toma de ganancia ' + (c.tpOn ? c.tpPct + '% neto' : 'apagada') + ', stop-loss ' + (c.stopLossOn ? c.stopLossPct + '%' : 'apagado') + ', al terminar REAL sigue en ' + (c.afterReal || 'demo') + (Number(c.realGoalDay) > 0 ? ', meta del día en real $' + c.realGoalDay : '') + '.');
   const t = s.today; lines.push('Hoy en la nube (' + s.mode + '): neto ' + money(t.pnl) + ', ganado ' + money(t.won) + ', perdido ' + money(t.lost) + ', ganadas ' + t.nWon + ', perdidas ' + t.nLost + ', compras ' + t.trades + '.');
   if (s.goal) lines.push('META POR HORA: modo meta ' + (c.goalOn ? 'ACTIVO' : 'apagado') + ' (meta $' + c.goalHour + '/h, mínimo $' + c.goalMinHour + '/h, plan ' + c.goalWins + ' ganadas/' + c.goalLosses + ' perdidas por hora). Última hora: ' + money(s.goal.lastHour) + '. Promedio por hora desde que se encendió hoy: ' + (s.goal.perHour == null ? '—' : money(s.goal.perHour)) + ' en ' + (s.goal.hours || 0) + ' h. Freno de cuenta: −' + c.accountStopPct + '% desde ' + money(s.acctStart || 0) + '.');
   (s.cycles || []).slice(0, 6).forEach((r) => lines.push('- ciclo ' + hora(r.t - 900000) + ': neto ' + money(r.net) + ' (' + r.won + 'G/' + r.lost + 'P), aciertos del día ' + (r.wrDay == null ? '—' : Math.round(r.wrDay * 100) + '%') + ', saldo ' + money(r.balance)));

@@ -84,3 +84,7 @@ Despliega `proxy-worker.js` en Cloudflare Workers (gratis) y pega su dirección 
 
 ## Novedades v19
 - Una compra vendida por toma de ganancia ya no cuenta para el límite de compras por ventana: el bot puede volver a entrar en esa misma ventana (respetando la espera entre compras, el minuto de inicio y los demás límites).
+
+## Nube nube-5
+- El bot de la nube (worker-bot.js) ahora también tiene: toma de ganancia (% neto), cupo libre en la ventana después de vender con ganancia, contadores separados por cuenta y el paso automático de REAL a Demo/Simulado al terminar la sesión real (incluye el freno de cuenta).
+- Para actualizarlo: copia todo worker-bot.js en el editor del Worker de Cloudflare y pulsa Deploy.
