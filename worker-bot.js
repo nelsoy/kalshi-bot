@@ -287,7 +287,7 @@
 //   ALLOW_REAL = "si" solo si aceptas que el bot de la nube use dinero real.
 const Core = globalThis.Core;
 const BASE = { demo: 'https://external-api.demo.kalshi.co', real: 'https://api.elections.kalshi.com' };
-const VERSION = 'nube-6';
+const VERSION = 'nube-7';
 const MAX_VELA_MS = 120000; // no compra con un precio de más de 2 minutos
 const money = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2);
 const today = () => new Date().toISOString().slice(0, 10);
@@ -305,7 +305,18 @@ async function load(env) {
   const s = (await env.BOT.get('settings', 'json')) || {};
   const st = (await env.BOT.get('state', 'json')) || {};
   const settings = Object.assign(d.settings, s); settings.cfg = Object.assign({}, Core.defaults, s.cfg || {});
-  return { settings, state: Object.assign(d.state, st) };
+  const state = Object.assign(d.state, st);
+  // 'intentos' se guarda ANTES de enviar cada orden. Si el bot se cortó a medias, aquí se recupera como orden en duda.
+  if (!Array.isArray(state.dudas)) state.dudas = [];
+  if (!Array.isArray(state.vistos)) state.vistos = [];
+  const intentos = ((await env.BOT.get('intentos', 'json')) || []).filter((x) => !state.vistos.includes(x.coid));
+  for (const x of intentos) {
+    if (x.tipo === 'compra') { if (!state.dudas.some((q) => q.coid === x.coid)) state.dudas.push(x); continue; }
+    if (state.positions.some((p) => p.venta && p.venta.coid === x.coid)) continue;
+    const p = state.positions.find((q) => !q.done && !q.venta && q.ticker === x.ticker && q.side === x.side && q.at === x.posAt && q.n === x.n && q.mode === x.mode);
+    if (p) p.venta = x; else state.vistos.push(x.coid);
+  }
+  return { settings, state, intentos };
 }
 const saveAll = (env, B) => Promise.all([env.BOT.put('settings', JSON.stringify(B.settings)), env.BOT.put('state', JSON.stringify(B.state))]);
 
@@ -339,18 +350,27 @@ function makeBot(env, B) {
   }
   function rollDay() { if (D.day !== today()) { D.day = today(); D.dayStart = Date.now(); D.dayPnl = {}; D.dayWon = {}; D.dayLost = {}; D.nWon = {}; D.nLost = {}; D.tradesToday = {}; D.lossStreak = {}; D.windows = {}; } }
 
-  async function kreq(method, path, body, signed) {
-    const e = envOf(), headers = { 'Content-Type': 'application/json', 'User-Agent': 'kalshi-bot-nube/1.0', Accept: 'application/json' };
+  // Si una ORDEN falla sin respuesta clara (corte, 5xx, respuesta rota, id repetido), el error lleva duda=true:
+  // Kalshi pudo haberla ejecutado. Un rechazo claro (otros 4xx) no lleva duda.
+  async function kreq(method, path, body, signed, cuenta) {
+    const e = cuenta || envOf(), headers = { 'Content-Type': 'application/json', 'User-Agent': 'kalshi-bot-nube/1.0', Accept: 'application/json' };
     if (signed) {
       const k = keyOf(e);
       if (!k.id || !k.pem) throw new Error('Falta la llave ' + e.toUpperCase() + ' en los secretos del Worker');
       if (!keyObj[e]) keyObj[e] = await Core.importKey(k.pem.replace(/\\n/g, '\n'));
       Object.assign(headers, await Core.signHeaders(keyObj[e], k.id, method, path));
     }
-    const r = await fetch(BASE[e] + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-    const txt = await r.text();
-    if (!r.ok) throw new Error('Kalshi ' + r.status + ': ' + txt.slice(0, 160));
-    return txt ? JSON.parse(txt) : {};
+    const enDuda = (m) => Object.assign(new Error(m), { duda: true });
+    let r, txt;
+    try {
+      r = await fetch(BASE[e] + path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
+      txt = await r.text();
+    } catch (x) { throw enDuda('Kalshi no respondió (' + String((x && x.message) || x).slice(0, 80) + ')'); }
+    if (!r.ok) {
+      const m = 'Kalshi ' + r.status + ': ' + txt.slice(0, 160);
+      throw r.status >= 500 || r.status === 408 || r.status === 409 ? enDuda(m) : new Error(m);
+    }
+    try { return txt ? JSON.parse(txt) : {}; } catch (x) { throw enDuda('respuesta incompleta de Kalshi'); }
   }
   async function pub(path) {
     const r = await fetch(BASE[pubEnv()] + path, { headers: { 'User-Agent': 'kalshi-bot-nube/1.0', Accept: 'application/json' } });
@@ -442,14 +462,74 @@ function makeBot(env, B) {
   }
   const feeIn = (p) => (p.fee != null ? p.fee : Core.fee(p.price, p.n)); // posiciones viejas no traen fee
   const pnlDe = (p, exit, feeOut) => (exit - p.price) * p.n - feeIn(p) - feeOut;
-  // Vende una posición. Solo se cierra la parte que Kalshi CONFIRMA vendida; el resto sigue abierto.
-  async function vender(p, bid, limite, why) {
-    let v = { n: p.n, price: bid, fee: Core.fee(bid, p.n) };
-    if (p.mode !== 'sim') {
-      v = leerOrden(await kreq('POST', ORDERS_V2, orderV2(p.ticker, 'sell', p.side, p.n, limite), true), p.side, limite, false);
-      if (!v) { log('Kalshi no confirmó la venta de ' + p.sym + '; sigue abierta. Revisa tu cuenta.', 'bad'); return false; }
-      if (!(v.n > 0)) { log('La venta de ' + p.sym + ' (' + why + ') no se llenó; sigue abierta y lo intento en el próximo minuto.', 'warn'); return false; }
+  // ---------- Órdenes en duda ----------
+  const visto = (coid) => { D.vistos.unshift(coid); if (D.vistos.length > 60) D.vistos.length = 60; };
+  const hayDuda = () => D.dudas.some((x) => x.mode === mode()) || D.positions.some((p) => !p.done && p.venta && p.mode === mode());
+  // Anota la orden en la memoria de Cloudflare ANTES de enviarla. Devuelve false si no se pudo anotar.
+  async function anotar(x) {
+    B.intentos = [x].concat(B.intentos || []).slice(0, 10);
+    for (let i = 0; i < 2; i++) {
+      try { await env.BOT.put('intentos', JSON.stringify(B.intentos)); return true; }
+      catch (e) { if (i === 0) await new Promise((ok) => setTimeout(ok, 1100)); } // KV admite 1 escritura por segundo
     }
+    return false;
+  }
+  // Pregunta a Kalshi por una orden. null = Kalshi no la tiene; { espera } = existe pero faltan datos; { n, price, fee, id } = resultado.
+  async function buscarOrden(x) {
+    const desde = Math.floor(x.at / 1000) - 120, base = '/trade-api/v2/portfolio/';
+    let o = null, cur = '';
+    for (let i = 0; i < 5 && !o; i++) {
+      const j = await kreq('GET', base + 'orders?ticker=' + encodeURIComponent(x.ticker) + '&min_ts=' + desde + '&limit=200' + (cur ? '&cursor=' + encodeURIComponent(cur) : ''), null, true, x.mode);
+      if (!Array.isArray(j.orders)) throw new Error('respuesta rara al buscar la orden');
+      o = j.orders.find((q) => q.client_order_id === x.coid) || null;
+      cur = j.cursor || ''; if (!cur) break;
+      if (i === 4 && !o) return { espera: true };
+    }
+    if (!o) return null;
+    if (o.status === 'resting') return { espera: true };
+    const n = parseFloat(o.fill_count_fp != null ? o.fill_count_fp : o.fill_count);
+    if (!isFinite(n)) return { espera: true };
+    if (n <= 0) return { n: 0, price: x.limite, fee: 0, id: o.order_id };
+    const f = ((await kreq('GET', base + 'fills?order_id=' + encodeURIComponent(o.order_id) + '&limit=200', null, true, x.mode)).fills || []).filter((q) => q.order_id === o.order_id);
+    let c = 0, costo = 0;
+    for (const q of f) { const k = parseFloat(q.count_fp), y = parseFloat(q.yes_price_dollars); if (k > 0 && y > 0 && y < 1) { c += k; costo += k * (x.side === 'yes' ? y : 1 - y); } }
+    let price = x.limite;
+    if (Math.abs(c - n) < 0.005) price = +(costo / c).toFixed(4);
+    else if (Date.now() < x.closeMs + 60000) return { espera: true }; // todavía no aparecen todos los llenados
+    const cob = parseFloat(o.taker_fees_dollars) + parseFloat(o.maker_fees_dollars);
+    return { n, price, fee: isFinite(cob) ? cob : Core.fee(price, n), id: o.order_id };
+  }
+  async function resolverDudas() {
+    for (const x of D.dudas.slice()) {
+      const que = 'la compra de ' + x.sym + ' [' + x.mode.toUpperCase() + ']';
+      try {
+        const v = await buscarOrden(x);
+        if (v && v.espera) continue;
+        if (!v && Date.now() < x.closeMs + 60000) continue; // no aparece: espera a que cierre el mercado para descartarla
+        D.dudas = D.dudas.filter((q) => q.coid !== x.coid); visto(x.coid);
+        if (!v || !(v.n > 0)) { log('✅ Duda resuelta: ' + que + (v ? ' no se llenó.' : ' nunca llegó a Kalshi.'), 'info'); continue; }
+        D.positions.push({ sym: x.sym, ticker: x.ticker, side: x.side, price: v.price, n: v.n, fee: v.fee, strike: x.strike, closeMs: x.closeMs, mode: x.mode, done: false, at: x.at, orderId: v.id });
+        D.tradesToday[x.mode] = cnt('tradesToday', x.mode) + 1;
+        log('✅ Duda resuelta: ' + que + ' SÍ se hizo: ' + x.side.toUpperCase() + ' ×' + v.n + ' a $' + v.price.toFixed(2) + '. Ya quedó anotada.', 'buy');
+      } catch (e) { D.lastErr = 'orden en duda: ' + e.message; }
+    }
+    for (const p of D.positions.filter((q) => !q.done && q.venta)) {
+      const x = p.venta;
+      try {
+        const v = await buscarOrden(x);
+        if (v && v.espera) continue;
+        if (!v) { // una venta que no aparece tras un minuto y en dos consultas no llegó
+          x.no = (x.no || 0) + 1;
+          if (x.no < 2 || Date.now() < x.at + 60000) continue;
+        }
+        delete p.venta; visto(x.coid);
+        if (!v || !(v.n > 0)) { log('✅ Duda resuelta: la venta de ' + p.sym + ' no se hizo; la posición sigue abierta.', 'info'); continue; }
+        log('✅ Duda resuelta: la venta de ' + p.sym + ' SÍ se hizo.', 'info');
+        cerrarVenta(p, v, x.why);
+      } catch (e) { D.lastErr = 'venta en duda: ' + e.message; }
+    }
+  }
+  function cerrarVenta(p, v, why) {
     if (v.n < p.n) {
       const total = feeIn(p), parte = +(total * v.n / p.n).toFixed(4);
       D.positions.push(Object.assign({}, p, { n: +(p.n - v.n).toFixed(2), fee: +(total - parte).toFixed(4) }));
@@ -457,10 +537,31 @@ function makeBot(env, B) {
       p.n = v.n; p.fee = parte;
     }
     finish(p, pnlDe(p, v.price, v.fee), why);
+  }
+  // Vende una posición. Solo se cierra la parte que Kalshi CONFIRMA vendida; el resto sigue abierto.
+  async function vender(p, bid, limite, why) {
+    if (p.venta) return false; // ya hay una venta en duda: no manda otra
+    let v = { n: p.n, price: bid, fee: Core.fee(bid, p.n) };
+    if (p.mode !== 'sim') {
+      const body = orderV2(p.ticker, 'sell', p.side, p.n, limite);
+      const x = { tipo: 'venta', coid: body.client_order_id, sym: p.sym, ticker: p.ticker, side: p.side, n: p.n, limite, closeMs: p.closeMs, mode: p.mode, at: Date.now(), posAt: p.at, why };
+      await anotar(x); // si no se pudo anotar, vende igual: salir reduce el riesgo
+      p.venta = x;
+      try { v = leerOrden(await kreq('POST', ORDERS_V2, body, true), p.side, limite, false); }
+      catch (e) {
+        if (!e.duda) { delete p.venta; visto(x.coid); throw e; }
+        v = null;
+      }
+      if (!v) { log('⚠️ No sé si se vendió ' + p.sym + ' (' + why + '). Le pregunto a Kalshi antes de intentar otra vez.', 'bad'); return false; }
+      delete p.venta; visto(x.coid);
+      if (!(v.n > 0)) { log('La venta de ' + p.sym + ' (' + why + ') no se llenó; sigue abierta y lo intento en el próximo minuto.', 'warn'); return false; }
+    }
+    cerrarVenta(p, v, why);
     return true;
   }
   async function manage() {
     for (const p of D.positions.filter((x) => !x.done && x.mode === mode())) {
+      if (p.venta) continue; // venta en duda: primero hay que aclararla
       try {
         const a = Core.ASSETS.find((x) => x.sym === p.sym);
         if (Date.now() >= p.closeMs + 15000) {
@@ -505,15 +606,20 @@ function makeBot(env, B) {
     const pos = { sym: a.sym, ticker: m.ticker, side: d.side, price: d.price, n: d.contracts, strike, closeMs, mode: mode(), done: false, at: Date.now() };
     if (mode() !== 'sim') {
       const body = orderV2(m.ticker, 'buy', d.side, d.contracts, d.price);
-      const j = await kreq('POST', ORDERS_V2, body, true);
-      const v = leerOrden(j, d.side, d.price, true);
-      if (!v) log('Kalshi no confirmó cuántos contratos compró de ' + a.sym + '; anoto los ' + d.contracts + ' pedidos. Revisa tu cuenta.', 'bad');
-      else {
-        pos.orderId = v.id;
-        if (!(v.n > 0)) { log('La orden de ' + a.sym + ' no se llenó; no abrí posición.', 'warn'); return; }
-        if (v.n < d.contracts) log('Se llenaron ' + v.n + ' de ' + d.contracts + '; el resto lo canceló Kalshi.', 'warn');
-        pos.n = v.n; pos.price = v.price; pos.fee = v.fee;
+      const x = { tipo: 'compra', coid: body.client_order_id, sym: a.sym, ticker: m.ticker, side: d.side, n: d.contracts, limite: d.price, strike, closeMs, mode: pos.mode, at: pos.at };
+      if (!(await anotar(x))) { log('No compré ' + a.sym + ': no pude anotar la orden antes de enviarla.', 'warn'); return; }
+      let v = null;
+      try { v = leerOrden(await kreq('POST', ORDERS_V2, body, true), d.side, d.price, true); }
+      catch (e) { if (!e.duda) { visto(x.coid); throw e; } D.lastErr = e.message; }
+      if (!v) {
+        D.dudas.push(x);
+        log('⚠️ No sé si se compró ' + a.sym + ' ' + d.side.toUpperCase() + ' ×' + d.contracts + ' (se cortó la respuesta). Le pregunto a Kalshi y no compro nada más hasta aclararlo.', 'bad');
+        return;
       }
+      visto(x.coid); pos.orderId = v.id;
+      if (!(v.n > 0)) { log('La orden de ' + a.sym + ' no se llenó; no abrí posición.', 'warn'); return; }
+      if (v.n < d.contracts) log('Se llenaron ' + v.n + ' de ' + d.contracts + '; el resto lo canceló Kalshi.', 'warn');
+      pos.n = v.n; pos.price = v.price; pos.fee = v.fee;
     }
     D.positions.push(pos); D.tradesToday[pos.mode] = cnt('tradesToday', pos.mode) + 1;
     log('COMPRÓ ' + a.sym + ' ' + d.side.toUpperCase() + ' ×' + pos.n + ' a $' + pos.price.toFixed(2) + ' (' + d.reason + ')', 'buy');
@@ -612,6 +718,7 @@ function makeBot(env, B) {
     const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: cnt('tradesToday'), lossStreak: cnt('lossStreak'), windowBlock: winBlock(m.ticker) };
     const d = Core.decide({ pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft, state, balance }, S.cfg);
     Object.assign(out, { strike, secsLeft: Math.round(secsLeft), pYes: +pr.p.toFixed(3), yesAsk, noAsk, dec: d.action === 'buy' ? 'COMPRAR ' + d.side.toUpperCase() + ' ×' + d.contracts : d.reason });
+    if (d.action === 'buy' && hayDuda()) { out.dec = 'Espero: hay una orden en duda con Kalshi'; return out; }
     if (S.run && S.assets[a.sym] && d.action === 'buy' && !(mode() === 'real' && D.realEnd)) await place(a, m, d, strike, closeMs);
     return out;
   }
@@ -620,6 +727,7 @@ function makeBot(env, B) {
   async function sellAll(why) { // vende todo lo abierto al mejor precio de compra (bid)
     for (const p of D.positions.filter((x) => !x.done && x.mode === mode())) {
       p.liq = why; // si no se vende ahora, manage() lo intenta cada minuto hasta el cierre
+      if (p.venta) continue;
       if (Date.now() >= p.closeMs - 20000) continue; // ya cierra: espera el resultado
       try {
         const j = await pub('/trade-api/v2/markets/' + p.ticker); const bid = px(j.market || {}, p.side + '_bid');
@@ -655,7 +763,7 @@ function makeBot(env, B) {
     const after = S.cfg.afterReal || 'demo';
     if (after === 'off') { D.realEnd = ''; return; }
     if (!D.realEnd) { D.realEnd = realEndReason(balance, balOk); if (!D.realEnd) return; log('🏁 REAL terminó: ' + D.realEnd + '. Ya no compro más en real.', 'warn'); }
-    const open = D.positions.filter((p) => !p.done && p.mode === 'real').length;
+    const open = D.positions.filter((p) => !p.done && p.mode === 'real').length + D.dudas.filter((x) => x.mode === 'real').length;
     if (open > 0) return; // espera que cierren las posiciones reales
     const to = after === 'demo' && hasKey('demo') ? 'demo' : 'sim', why = D.realEnd;
     D.realEnd = ''; S.mode = to; if (D.acct) D.acct[to] = 0; if (D.runSince) D.runSince[to] = 0;
@@ -685,6 +793,7 @@ function makeBot(env, B) {
   }
   async function tick() {
     rollDay();
+    await resolverDudas(); // antes que nada, aclara las órdenes en duda
     let balance = 0, balOk = false;
     try { balance = await getBalance(); D.balance = balance; balOk = true; } catch (e) { D.lastErr = 'saldo: ' + e.message; }
     if (!D.runSince) D.runSince = {};
@@ -716,7 +825,7 @@ function summary(env, B) {
     hasKeys: { demo: !!(env.KALSHI_KEY_ID_DEMO && env.KALSHI_PRIVATE_KEY_DEMO), real: !!(env.KALSHI_KEY_ID_REAL && env.KALSHI_PRIVATE_KEY_REAL) },
     lastRun: D.lastRun, lastErr: D.lastErr, balance: m === 'sim' ? D.simBalance : D.balance,
     today: { pnl: D.dayPnl[m] || 0, won: D.dayWon[m] || 0, lost: D.dayLost[m] || 0, nWon: D.nWon[m] || 0, nLost: D.nLost[m] || 0, trades: (D.tradesToday && D.tradesToday[m]) || 0 },
-    lab: S.lab !== false, cycles: (D.cycles || []).slice(0, 12), acctStart: D.acct ? D.acct[m] || 0 : 0,
+    dudas: D.dudas.length + D.positions.filter((p) => !p.done && p.venta).length, lab: S.lab !== false, cycles: (D.cycles || []).slice(0, 12), acctStart: D.acct ? D.acct[m] || 0 : 0,
     goal: (function () { try { return makeBot(env, B).hourStats(); } catch (e) { return null; } })(), labPending: D.labs && D.labs[m === 'demo' ? 'demo' : 'real'] ? D.labs[m === 'demo' ? 'demo' : 'real'].pend.length : 0,
     positions: D.positions.filter((p) => !p.done), history: D.history.slice(0, 300), log: D.log.slice(0, 40), view: D.view || {},
   };
@@ -738,6 +847,7 @@ const GUIA = `CÓMO FUNCIONA KALSHI BOT 15m
 - Laboratorio: la nube prueba 27 estrategias virtuales a la vez (inicio en minuto 5/7/9 × ventaja 2/4/6% × precio máximo 60/75/85¢), 1 contrato cada una, calificadas con el resultado oficial. "Necesita" = % de aciertos para no perder (costo promedio). Con menos de 30 operaciones no hay conclusión.
 - Prueba de filtros en papel: compara tu estrategia contra dos filtros (impulso de 3 min a favor; pausa si un lado acapara 8 de las últimas 10 señales). No afecta ninguna compra.
 - El bot no compra si el último precio tiene más de 120 s. Una venta solo se da por hecha si Kalshi la confirma; si no se llena, reintenta cada minuto.
+- Si se corta la conexión al comprar o vender, la orden queda "en duda": el bot le pregunta a Kalshi si se hizo y no compra nada más en esa cuenta hasta aclararlo.
 - Modo meta por hora (opcional): tamaño fijo por precio para que el plan de 6 ganadas y 2 perdidas por hora deje la meta ($9/h, mínimo $7/h). Nunca aumenta el tamaño después de perder y siempre respeta los límites. Resumen cada 15 min en el registro. Freno de cuenta: si el saldo cae X% desde que se encendió, vende lo abierto y se apaga.
 - Dónde se cambia cada cosa: Ajustes → Estrategia / Límites de riesgo; selector "Ventaja mínima" arriba; tarjeta ☁️ Nube → "Enviar mis ajustes" para pasarlos a la nube; Historial → 🧪 Laboratorio → "Aplicar la mejor".`;
 function chatContext(env, B, local) {
@@ -756,6 +866,7 @@ function chatContext(env, B, local) {
   lines.push('LO QUE VE LA NUBE AHORA (por activo):');
   Object.values(s.view || {}).forEach((v) => lines.push('- ' + v.sym + ': ' + (v.err ? 'error ' + v.err : 'precio ' + v.spot + (v.strike ? ', strike ' + v.strike : '') + (v.secsLeft != null ? ', faltan ' + v.secsLeft + ' s' : '') + (v.pYes != null ? ', prob. SÍ ' + Math.round(v.pYes * 100) + '%' : '') + (v.yesAsk != null ? ', SÍ ' + v.yesAsk + ' / NO ' + v.noAsk : '') + ', decisión: ' + v.dec)));
   lines.push('OPERACIONES ABIERTAS DE LA NUBE: ' + (s.positions.length ? s.positions.map((p) => p.sym + ' ' + lado(p.side) + ' ×' + p.n + ' a $' + p.price + ' (strike ' + p.strike + ', cierra ' + hora(p.closeMs) + ', ' + p.mode + ')').join('; ') : 'ninguna'));
+  if (s.dudas) lines.push('ÓRDENES EN DUDA: ' + s.dudas + '. Se cortó la respuesta de Kalshi; el bot pregunta cada minuto y no compra hasta aclararlo.');
   lines.push('ÚLTIMAS OPERACIONES CERRADAS DE LA NUBE (más reciente primero):');
   s.history.slice(0, 25).forEach((h) => lines.push('- ' + hora(h.at) + ' ' + h.sym + ' ' + lado(h.side) + ' ×' + h.n + ' a $' + h.price + ', invertido ' + money(h.inv) + ', resultado ' + money(h.pnl) + ' (' + h.why + ', ' + h.mode + ', ' + h.ticker + ')'));
   if (!s.history.length) lines.push('- (sin operaciones todavía)');
@@ -796,7 +907,7 @@ export default {
   async scheduled(event, env, ctx) {
     if (!env.BOT) return;
     const B = await load(env);
-    if (!B.settings.run && B.settings.lab === false && !(B.state.positions || []).some((p) => !p.done)) { B.state.lastRun = Date.now(); await env.BOT.put('state', JSON.stringify(B.state)); return; }
+    if (!B.settings.run && B.settings.lab === false && !(B.state.positions || []).some((p) => !p.done) && !B.state.dudas.length) { B.state.lastRun = Date.now(); await env.BOT.put('state', JSON.stringify(B.state)); return; }
     const bot = makeBot(env, B);
     try { await bot.tick(); } catch (e) { B.state.lastErr = String(e.message || e); }
     await saveAll(env, B);
