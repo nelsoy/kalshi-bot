@@ -287,7 +287,8 @@
 //   ALLOW_REAL = "si" solo si aceptas que el bot de la nube use dinero real.
 const Core = globalThis.Core;
 const BASE = { demo: 'https://external-api.demo.kalshi.co', real: 'https://api.elections.kalshi.com' };
-const VERSION = 'nube-5';
+const VERSION = 'nube-6';
+const MAX_VELA_MS = 120000; // no compra con un precio de más de 2 minutos
 const money = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2);
 const today = () => new Date().toISOString().slice(0, 10);
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,x-token', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
@@ -307,6 +308,16 @@ async function load(env) {
   return { settings, state: Object.assign(d.state, st) };
 }
 const saveAll = (env, B) => Promise.all([env.BOT.put('settings', JSON.stringify(B.settings)), env.BOT.put('state', JSON.stringify(B.state))]);
+
+// Resumen de la prueba de filtros en papel, para el registro y el chat
+function filtTexto(F) {
+  if (!F) return 'PRUEBA DE FILTROS EN PAPEL: sin datos todavía.';
+  const nom = { base: 'tu estrategia', impulso: 'con impulso de 3 min', lado: 'con pausa por lado repetido' };
+  return 'PRUEBA DE FILTROS EN PAPEL (1 contrato hasta el cierre, no afecta compras): ' + ['base', 'impulso', 'lado'].map((v) => {
+    const t = F.st[v] || [0, 0, 0, 0];
+    return nom[v] + ': ' + t[0] + ' ops' + (t[0] ? ', aciertos ' + Math.round(t[1] / t[0] * 100) + '% (necesita ' + Math.round(t[3] / t[0] * 100) + '%), neto ' + money(t[2]) + ', por operación ' + (t[2] / t[0] * 100).toFixed(1) + '¢' : '');
+  }).join(' · ') + '. Con menos de 30 operaciones no hay conclusión.';
+}
 
 function makeBot(env, B) {
   const S = B.settings, D = B.state;
@@ -382,11 +393,16 @@ function makeBot(env, B) {
     if (!r.ok) throw new Error('Hyperliquid ' + r.status);
     return Core.hlCloses(await r.json());
   }
+  function fresco(c) { // la última vela debe haber empezado hace 120 s o menos
+    const edad = Date.now() - c[c.length - 1][0] * 1000;
+    if (edad > MAX_VELA_MS) throw new Error('precio viejo (' + Math.round(edad / 1000) + ' s)');
+  }
   async function getCloses(a) {
     if (a.nofeed) throw new Error('Sin fuente gratis de precio para ' + a.name + ' (Pyth cobra)');
     if (a.hl) {
       const c = (await getHL(a)).filter((x) => isFinite(x[1]) && x[1] > 0).sort((x, y) => x[0] - y[0]);
       if (c.length < 20) throw new Error('Sin precio de ' + a.sym + ' en Hyperliquid (¿mercado cerrado?)');
+      fresco(c);
       const t = c.slice(-40); return { closes: t.map((x) => x[1]), t: t.map((x) => x[0]), src: 'Hyperliquid' };
     }
     const fails = [];
@@ -394,17 +410,54 @@ function makeBot(env, B) {
       try {
         const c = (await SOURCES[n](a)).filter((x) => isFinite(x[1]) && x[1] > 0).sort((x, y) => x[0] - y[0]);
         if (c.length < 20) throw new Error('pocos datos');
+        fresco(c); // si está viejo, prueba la siguiente fuente
         const t = c.slice(-40); return { closes: t.map((x) => x[1]), t: t.map((x) => x[0]), src: n };
       } catch (e) { fails.push(n + ': ' + (e.message || e)); }
     }
     throw new Error('Sin precio de ' + a.sym + ' (' + fails.join(' · ') + ')');
   }
   function finish(p, pnl, why) {
-    D.history.unshift({ at: p.at || (p.closeMs - 900000), end: Date.now(), sym: p.sym, side: p.side, n: p.n, price: p.price, inv: +(p.n * p.price + Core.fee(p.price, p.n)).toFixed(2), pnl: +pnl.toFixed(2), why, mode: p.mode, ticker: p.ticker });
+    D.history.unshift({ at: p.at || (p.closeMs - 900000), end: Date.now(), sym: p.sym, side: p.side, n: p.n, price: p.price, inv: +(p.n * p.price + feeIn(p)).toFixed(2), pnl: +pnl.toFixed(2), why, mode: p.mode, ticker: p.ticker });
     if (D.history.length > 1000) D.history.length = 1000;
     p.done = true; p.pnl = pnl; addPnl(pnl); D.lossStreak[p.mode] = pnl < 0 ? cnt('lossStreak', p.mode) + 1 : 0;
     if (p.mode === 'sim') D.simBalance += pnl;
     log((pnl >= 0 ? 'GANÓ ' : 'PERDIÓ ') + (why === 'STOP-LOSS' ? '(stop-loss) ' : why === 'TOMA DE GANANCIA' ? '(toma de ganancia) ' : '') + p.sym + ' ' + p.side.toUpperCase() + ' ' + money(pnl), pnl >= 0 ? 'win' : 'loss');
+  }
+  // Lee la respuesta de una orden V2. Kalshi da el precio promedio del lado YES y la comisión POR contrato.
+  // Devuelve { n, price, fee } del lado propio, o null si Kalshi no confirmó cuántos contratos se llenaron.
+  function leerOrden(j, side, limite, compra) {
+    const o = (j && j.order) || j || {}, raw = o.fill_count != null ? o.fill_count : o.fill_count_fp, n = parseFloat(raw);
+    if (raw == null || !isFinite(n)) return null;
+    let price = limite, fee = Core.fee(limite, n);
+    const avg = parseFloat(o.average_fill_price), f = parseFloat(o.average_fee_paid);
+    if (n > 0 && avg > 0 && avg < 1) {
+      const own = +(side === 'yes' ? avg : 1 - avg).toFixed(4);
+      // una orden límite nunca se llena peor que su límite; si no cuadra, se queda con el límite y avisa
+      if (compra ? own <= limite + 0.0101 : own >= limite - 0.0101) price = own;
+      else log('El precio que informó Kalshi (' + own + ') no cuadra con el límite (' + limite + '); uso el límite.', 'warn');
+      fee = Core.fee(price, n);
+    }
+    if (n > 0 && isFinite(f) && f >= 0) fee = +(f * n).toFixed(4);
+    return { n, price, fee, id: o.order_id };
+  }
+  const feeIn = (p) => (p.fee != null ? p.fee : Core.fee(p.price, p.n)); // posiciones viejas no traen fee
+  const pnlDe = (p, exit, feeOut) => (exit - p.price) * p.n - feeIn(p) - feeOut;
+  // Vende una posición. Solo se cierra la parte que Kalshi CONFIRMA vendida; el resto sigue abierto.
+  async function vender(p, bid, limite, why) {
+    let v = { n: p.n, price: bid, fee: Core.fee(bid, p.n) };
+    if (p.mode !== 'sim') {
+      v = leerOrden(await kreq('POST', ORDERS_V2, orderV2(p.ticker, 'sell', p.side, p.n, limite), true), p.side, limite, false);
+      if (!v) { log('Kalshi no confirmó la venta de ' + p.sym + '; sigue abierta. Revisa tu cuenta.', 'bad'); return false; }
+      if (!(v.n > 0)) { log('La venta de ' + p.sym + ' (' + why + ') no se llenó; sigue abierta y lo intento en el próximo minuto.', 'warn'); return false; }
+    }
+    if (v.n < p.n) {
+      const total = feeIn(p), parte = +(total * v.n / p.n).toFixed(4);
+      D.positions.push(Object.assign({}, p, { n: +(p.n - v.n).toFixed(2), fee: +(total - parte).toFixed(4) }));
+      log('Se vendieron ' + v.n + ' de ' + p.n + ' de ' + p.sym + '; el resto sigue abierto.', 'warn');
+      p.n = v.n; p.fee = parte;
+    }
+    finish(p, pnlDe(p, v.price, v.fee), why);
+    return true;
   }
   async function manage() {
     for (const p of D.positions.filter((x) => !x.done && x.mode === mode())) {
@@ -419,31 +472,22 @@ function makeBot(env, B) {
             const j = await pub('/trade-api/v2/markets/' + p.ticker); const res = j.market && j.market.result;
             if (res !== 'yes' && res !== 'no') continue; won = p.side === res;
           }
-          finish(p, Core.pnlExit(p.price, won ? 1 : 0, p.n) + (won ? Core.fee(1, p.n) : 0), won ? 'GANÓ' : 'PERDIÓ');
-        } else if ((S.cfg.stopLossOn || S.cfg.tpOn) && Date.now() < p.closeMs - 20000) { // toma de ganancia y stop-loss
+          finish(p, pnlDe(p, won ? 1 : 0, 0), won ? 'GANÓ' : 'PERDIÓ');
+        } else if ((S.cfg.stopLossOn || S.cfg.tpOn || p.liq) && Date.now() < p.closeMs - 20000) { // salidas antes del cierre
           const j = await pub('/trade-api/v2/markets/' + p.ticker); const m = j.market || {};
           const bid = px(m, p.side + '_bid');
-          if (S.cfg.tpOn && Core.tpHit(p.price, bid, p.n, S.cfg.tpPct)) {
-            let n = p.n;
-            if (p.mode !== 'sim') {
-              const r = await kreq('POST', ORDERS_V2, orderV2(p.ticker, 'sell', p.side, p.n, bid), true);
-              const o = r.order || r || {};
-              const filled = o.fill_count != null ? parseFloat(o.fill_count) : (o.fill_count_fp != null ? parseFloat(o.fill_count_fp) : null);
-              if (filled === 0) continue; // no se vendió: lo intenta en el próximo minuto
-              if (filled != null && filled > 0 && filled < p.n) { D.positions.push(Object.assign({}, p, { n: p.n - filled })); n = filled; p.n = filled; }
-            }
-            finish(p, Core.pnlExit(p.price, bid, n), 'TOMA DE GANANCIA');
+          if (!(bid > 0)) continue; // sin comprador: lo intenta en el próximo minuto
+          if (p.liq) { // venta pendiente del freno de cuenta
+            await vender(p, bid, Math.max(0.01, bid - 0.01), p.liq);
+          } else if (S.cfg.tpOn && Core.tpHit(p.price, bid, p.n, S.cfg.tpPct)) {
+            if (!(await vender(p, bid, bid, 'TOMA DE GANANCIA'))) continue;
             // la compra cerrada con ganancia libera su cupo en la ventana (la espera entre compras sigue)
             const w = winOf(p.ticker); if (w.n > 0) D.windows[p.ticker] = { n: w.n - 1, last: w.last };
-          } else if (S.cfg.stopLossOn && bid > 0 && Core.stopHit(p.price, bid, S.cfg.stopLossPct)) {
-            if (p.mode !== 'sim') {
-              const body = orderV2(p.ticker, 'sell', p.side, p.n, Math.max(0.01, bid - 0.01));
-              await kreq('POST', ORDERS_V2, body, true);
-            }
-            finish(p, Core.pnlExit(p.price, bid, p.n), 'STOP-LOSS');
+          } else if (S.cfg.stopLossOn && Core.stopHit(p.price, bid, S.cfg.stopLossPct)) {
+            await vender(p, bid, Math.max(0.01, bid - 0.01), 'STOP-LOSS');
           }
         }
-      } catch (e) { D.lastErr = 'manage: ' + e.message; }
+      } catch (e) { D.lastErr = 'manage: ' + e.message; log('No pude revisar ' + p.sym + ': ' + String(e.message || e).slice(0, 120) + '. Sigue abierta.', 'warn'); }
     }
     D.positions = D.positions.filter((p) => !p.done || Date.now() - p.closeMs < 3600e3);
     Object.keys(D.windows).forEach((k) => { const w = D.windows[k]; if ((typeof w === 'number' ? w : w.last) < Date.now() - 86400e3) delete D.windows[k]; });
@@ -462,14 +506,17 @@ function makeBot(env, B) {
     if (mode() !== 'sim') {
       const body = orderV2(m.ticker, 'buy', d.side, d.contracts, d.price);
       const j = await kreq('POST', ORDERS_V2, body, true);
-      const o = j.order || j || {}; pos.orderId = o.order_id;
-      const filled = o.fill_count != null ? parseFloat(o.fill_count) : (o.fill_count_fp != null ? parseFloat(o.fill_count_fp) : null);
-      if (filled != null && filled > 0 && filled < d.contracts) log('Se llenaron ' + filled + ' de ' + d.contracts + '; el resto lo canceló Kalshi.', 'warn');
-      if (filled === 0) { log('La orden de ' + a.sym + ' no se llenó; no abrí posición.', 'warn'); return; }
-      if (filled != null && filled > 0) pos.n = filled;
+      const v = leerOrden(j, d.side, d.price, true);
+      if (!v) log('Kalshi no confirmó cuántos contratos compró de ' + a.sym + '; anoto los ' + d.contracts + ' pedidos. Revisa tu cuenta.', 'bad');
+      else {
+        pos.orderId = v.id;
+        if (!(v.n > 0)) { log('La orden de ' + a.sym + ' no se llenó; no abrí posición.', 'warn'); return; }
+        if (v.n < d.contracts) log('Se llenaron ' + v.n + ' de ' + d.contracts + '; el resto lo canceló Kalshi.', 'warn');
+        pos.n = v.n; pos.price = v.price; pos.fee = v.fee;
+      }
     }
     D.positions.push(pos); D.tradesToday[pos.mode] = cnt('tradesToday', pos.mode) + 1;
-    log('COMPRÓ ' + a.sym + ' ' + d.side.toUpperCase() + ' ×' + pos.n + ' a $' + d.price.toFixed(2) + ' (' + d.reason + ')', 'buy');
+    log('COMPRÓ ' + a.sym + ' ' + d.side.toUpperCase() + ' ×' + pos.n + ' a $' + pos.price.toFixed(2) + ' (' + d.reason + ')', 'buy');
   }
   // ---------- Laboratorio: 27 estrategias virtuales a la vez (1 contrato, sin dinero) ----------
   const LAB_STATE = { dayPnl: 0, exposure: 0, openPositions: 0, tradesToday: 0, lossStreak: 0, windowBlock: '' };
@@ -486,6 +533,45 @@ function makeBot(env, B) {
       const d = Core.decide(Object.assign({}, ctx, { state: LAB_STATE, balance: 1000 }), cfg);
       if (d.action === 'buy') L.pend.push({ tk: m.ticker, sym: a.sym, v: v.id, s: d.side, p: d.price, c: closeMs, at: Date.now() });
     }
+  }
+  // ---------- Prueba de filtros SOLO EN PAPEL ----------
+  // Con tus ajustes actuales, 1 contrato virtual hasta el cierre. Nunca decide compras de Simulado, Demo ni Real.
+  //   base    = tu estrategia tal cual
+  //   impulso = además, el movimiento de los últimos 3 min va hacia el lado de la compra
+  //   lado    = además, ese lado no acapara 8 o más de las últimas 10 señales del mismo activo
+  function filtObserve(a, m, closeMs, ctx, mom3) {
+    if (S.lab === false) return;
+    const L = labOf(), F = L.filt || (L.filt = { since: Date.now(), pend: [], st: {}, lados: {} });
+    const have = new Set(F.pend.filter((p) => p.tk === m.ticker).map((p) => p.v));
+    if (have.size === 3) return;
+    const d = Core.decide(Object.assign({}, ctx, { state: LAB_STATE, balance: 1000 }), Object.assign({}, S.cfg, { goalOn: false }));
+    if (d.action !== 'buy') return;
+    const prev = F.lados[a.sym] || (F.lados[a.sym] = []); // [ticker, lado] de las señales base, la más nueva al final
+    const ult = prev.filter((x) => x[0] !== m.ticker).slice(-10);
+    const pasa = {
+      base: true,
+      impulso: d.side === 'yes' ? mom3 > 0 : mom3 < 0,
+      lado: ult.length < 10 || ult.filter((x) => x[1] === d.side).length < 8,
+    };
+    for (const v of ['base', 'impulso', 'lado']) if (!have.has(v) && pasa[v]) F.pend.push({ tk: m.ticker, v, s: d.side, p: d.price, c: closeMs });
+    if (!have.has('base')) { prev.push([m.ticker, d.side]); if (prev.length > 12) prev.splice(0, prev.length - 12); }
+  }
+  async function filtSettle() {
+    const L = D.labs && D.labs[pubEnv()], F = L && L.filt; if (!F || !F.pend.length) return;
+    const now = Date.now();
+    for (const tk of [...new Set(F.pend.filter((p) => now > p.c + 20000).map((p) => p.tk))].slice(0, 4)) {
+      let res = null;
+      try { const j = await pub('/trade-api/v2/markets/' + tk); res = j.market && j.market.result; } catch (e) { continue; }
+      if (res !== 'yes' && res !== 'no') { F.pend = F.pend.filter((p) => !(p.tk === tk && now - p.c > 3 * 3600e3)); continue; }
+      F.pend = F.pend.filter((p) => {
+        if (p.tk !== tk) return true;
+        const won = p.s === res, r = Core.labPnl(p.p, won), t = F.st[p.v] || (F.st[p.v] = [0, 0, 0, 0]);
+        t[0]++; t[1] += won ? 1 : 0; t[2] = +(t[2] + r.pnl).toFixed(4); t[3] = +(t[3] + r.cost).toFixed(4);
+        return false;
+      });
+    }
+    const n = (F.st.base || [0])[0];
+    if (n >= 30 && Math.floor(n / 30) > (F.avisos || 0)) { F.avisos = Math.floor(n / 30); log('🧪 ' + filtTexto(F), 'info'); }
   }
   async function labSettle() {
     const L = D.labs && D.labs[pubEnv()]; if (!L || !L.pend.length) return;
@@ -521,6 +607,7 @@ function makeBot(env, B) {
     }
     const pr = Core.probYes(f, strike, minLeft);
     try { labObserve(a, m, closeMs, { pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft }); } catch (e) { D.lastErr = 'lab: ' + e.message; }
+    try { filtObserve(a, m, closeMs, { pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft }, f.mom3); } catch (e) { D.lastErr = 'filtros: ' + e.message; }
     const open = D.positions.filter((p) => !p.done && p.mode === mode());
     const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: cnt('tradesToday'), lossStreak: cnt('lossStreak'), windowBlock: winBlock(m.ticker) };
     const d = Core.decide({ pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft, state, balance }, S.cfg);
@@ -532,12 +619,13 @@ function makeBot(env, B) {
   const equity = (bal) => bal + (mode() === 'sim' ? 0 : D.positions.filter((p) => !p.done && p.mode === mode()).reduce((s, p) => s + p.n * p.price, 0));
   async function sellAll(why) { // vende todo lo abierto al mejor precio de compra (bid)
     for (const p of D.positions.filter((x) => !x.done && x.mode === mode())) {
+      p.liq = why; // si no se vende ahora, manage() lo intenta cada minuto hasta el cierre
+      if (Date.now() >= p.closeMs - 20000) continue; // ya cierra: espera el resultado
       try {
         const j = await pub('/trade-api/v2/markets/' + p.ticker); const bid = px(j.market || {}, p.side + '_bid');
-        if (!(bid > 0)) { log('No pude vender ' + p.sym + ' (sin comprador); queda hasta el cierre.', 'warn'); continue; }
-        if (p.mode !== 'sim') await kreq('POST', ORDERS_V2, orderV2(p.ticker, 'sell', p.side, p.n, Math.max(0.01, bid - 0.01)), true);
-        finish(p, Core.pnlExit(p.price, bid, p.n), why);
-      } catch (e) { D.lastErr = 'vender: ' + e.message; }
+        if (!(bid > 0)) { log('No pude vender ' + p.sym + ' (sin comprador); lo intento en el próximo minuto.', 'warn'); continue; }
+        await vender(p, bid, Math.max(0.01, bid - 0.01), why);
+      } catch (e) { D.lastErr = 'vender: ' + e.message; log('No pude vender ' + p.sym + ': ' + String(e.message || e).slice(0, 120) + '. Lo intento en el próximo minuto.', 'bad'); }
     }
   }
   async function accountGuard(balance) {
@@ -611,6 +699,7 @@ function makeBot(env, B) {
     await manage();
     checkRealEnd(balance, balOk);
     try { await labSettle(); } catch (e) { D.lastErr = 'lab: ' + e.message; }
+    try { await filtSettle(); } catch (e) { D.lastErr = 'filtros: ' + e.message; }
     D.lastRun = Date.now(); D.mode = mode();
   }
   return { tick, mode, getBalance, labEnv: pubEnv, hourStats };
@@ -647,6 +736,8 @@ const GUIA = `CÓMO FUNCIONA KALSHI BOT 15m
 - Cuentas: Simulado (precios reales de Kalshi, dinero ficticio), Demo (cuenta de prueba de Kalshi, precios poco realistas) y Real (solo si ALLOW_REAL=si en Cloudflare).
 - Hay dos bots: el del celular (solo con la app abierta) y el de la nube (Cloudflare, cada minuto, 24/7). No deben operar la misma cuenta a la vez.
 - Laboratorio: la nube prueba 27 estrategias virtuales a la vez (inicio en minuto 5/7/9 × ventaja 2/4/6% × precio máximo 60/75/85¢), 1 contrato cada una, calificadas con el resultado oficial. "Necesita" = % de aciertos para no perder (costo promedio). Con menos de 30 operaciones no hay conclusión.
+- Prueba de filtros en papel: compara tu estrategia contra dos filtros (impulso de 3 min a favor; pausa si un lado acapara 8 de las últimas 10 señales). No afecta ninguna compra.
+- El bot no compra si el último precio tiene más de 120 s. Una venta solo se da por hecha si Kalshi la confirma; si no se llena, reintenta cada minuto.
 - Modo meta por hora (opcional): tamaño fijo por precio para que el plan de 6 ganadas y 2 perdidas por hora deje la meta ($9/h, mínimo $7/h). Nunca aumenta el tamaño después de perder y siempre respeta los límites. Resumen cada 15 min en el registro. Freno de cuenta: si el saldo cae X% desde que se encendió, vende lo abierto y se apaga.
 - Dónde se cambia cada cosa: Ajustes → Estrategia / Límites de riesgo; selector "Ventaja mínima" arriba; tarjeta ☁️ Nube → "Enviar mis ajustes" para pasarlos a la nube; Historial → 🧪 Laboratorio → "Aplicar la mejor".`;
 function chatContext(env, B, local) {
@@ -671,6 +762,7 @@ function chatContext(env, B, local) {
   lines.push('REGISTRO RECIENTE DE LA NUBE:'); s.log.slice(0, 15).forEach((l) => lines.push('- ' + hora(l.t) + ' ' + l.m));
   lines.push('LABORATORIO (' + envLab + '): ' + rep.total + ' pruebas calificadas, ' + rep.pending + ' esperando resultado.' + (rep.best ? ' Mejor con datos suficientes: inicio min ' + rep.best.startMin + ', ventaja ≥' + Math.round(rep.best.minEdge * 100) + '%, precio ≤' + Math.round(rep.best.maxPrice * 100) + '¢.' : ' Aún no hay estrategia con 30+ operaciones.'));
   rep.rows.slice(0, 8).forEach((r) => r.n && lines.push('- min ' + r.startMin + ' · ≥' + Math.round(r.minEdge * 100) + '% · ≤' + Math.round(r.maxPrice * 100) + '¢: ' + r.n + ' ops, aciertos ' + Math.round(r.wr * 100) + '% (necesita ' + Math.round(r.need * 100) + '%), resultado ' + money(r.pnl) + ', z=' + r.z.toFixed(2) + ', por activo ' + Object.entries(r.sym).map(([k, u]) => k + ' ' + u[1] + '/' + u[0] + ' ' + money(u[2])).join(', ')));
+  lines.splice(4, 0, filtTexto(L && L.filt));
   if (local && typeof local === 'object') {
     lines.push('BOT DEL CELULAR: cuenta ' + local.mode + ', ' + (local.running ? 'INICIADO' : 'en pausa') + '.');
     (local.positions || []).slice(0, 10).forEach((p) => lines.push('- abierta en celular: ' + p.sym + ' ' + lado(p.side) + ' ×' + p.n + ' a $' + p.price + ' (' + p.mode + ')'));
@@ -741,7 +833,7 @@ export default {
     }
     if (u.pathname === '/lab') { // laboratorio de la fuente de precios actual
       const env_ = makeBot(env, B).labEnv(), L = (B.state.labs && B.state.labs[env_]) || { since: null, pend: [], st: {}, bySym: {} };
-      return json({ env: env_, on: B.settings.lab !== false, since: L.since, pend: L.pend.length, st: L.st, bySym: L.bySym });
+      return json({ env: env_, on: B.settings.lab !== false, since: L.since, pend: L.pend.length, st: L.st, bySym: L.bySym, filt: L.filt ? { since: L.filt.since, pend: L.filt.pend.length, st: L.filt.st } : null });
     }
     if (u.pathname === '/lab-reset' && req.method === 'POST') {
       const env_ = makeBot(env, B).labEnv(); if (B.state.labs) delete B.state.labs[env_];
