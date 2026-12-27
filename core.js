@@ -111,6 +111,14 @@
     if (!(yesAsk > 0 && noAsk > 0)) return { action: 'skip', reason: 'Sin precios en Kalshi' };
     const e = Core.edge(pYes, yesAsk, noAsk);
     const need = cfg.minEdge * ph.mult;
+    // Corrección por historial: solo puede BAJAR la probabilidad del lado elegido (nunca crea una compra nueva)
+    if (ctx.corr && cfg.corrOn !== false && e.net >= need) {
+      const p2 = Core.corregir(e.p, ctx.corr);
+      if (p2 < e.p) {
+        e.pModelo = e.p; e.net -= e.p - p2; e.p = p2;
+        if (e.net < need) return { action: 'skip', reason: 'El modelo exagera en este rango: ' + Math.round(e.pModelo * 100) + '% corregido a ' + Math.round(p2 * 100) + '%', edge: e };
+      }
+    }
     if (e.net < need) return { action: 'skip', reason: 'Ventaja ' + (e.net * 100).toFixed(1) + '% < ' + (need * 100).toFixed(1) + '%', edge: e };
     if (e.price < cfg.minPrice) return { action: 'skip', reason: 'Precio muy bajo (' + e.price.toFixed(2) + ')', edge: e };
     if (e.price > cfg.maxPrice) return { action: 'skip', reason: 'Precio muy alto (' + e.price.toFixed(2) + ')', edge: e };
@@ -241,7 +249,7 @@
     kelly: 0.2, maxContracts: 10, maxPerTrade: 5, maxExposure: 20,
     maxDailyLoss: 10, maxPositions: 3, stopLossOn: false, stopLossPct: 30, maxTradesPerDay: 20, maxLossStreak: 4, minBalance: 5,
     maxPerWindow: 3, cooldownSec: 90, startMin: 9,
-    goalOn: false, goalHour: 9, goalMinHour: 7, goalWins: 6, goalLosses: 2, accountStopPct: 50, afterReal: 'demo', realGoalDay: 0, tpOn: true, tpPct: 10,
+    goalOn: false, goalHour: 9, goalMinHour: 7, goalWins: 6, goalLosses: 2, accountStopPct: 50, afterReal: 'demo', realGoalDay: 0, tpOn: true, tpPct: 10, corrOn: true,
   };
 
   // ---------- Laboratorio de estrategias ----------
@@ -258,6 +266,61 @@
     const f = Core.fee(price, 1);
     return { pnl: (won ? 1 - price : -price) - f, cost: price + f };
   };
+  // ---------- Día de Houston ----------
+  // Los límites diarios se reinician a la medianoche de Houston (antes: 6 o 7 p. m., por usar hora UTC).
+  Core.dia = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms == null ? Date.now() : ms));
+  // ---------- ¿El modelo acierta lo que dice? ----------
+  // cal = { "60": [n, ganadas, suma de probabilidades, suma de (p - resultado)^2] } en rangos de 10 puntos.
+  Core.calRango = (p) => String(Math.min(9, Math.floor(p * 10 + 1e-9)) * 10);
+  Core.calSuma = function (cal, p, won) {
+    const t = cal[Core.calRango(p)] || (cal[Core.calRango(p)] = [0, 0, 0, 0]);
+    t[0]++; t[1] += won ? 1 : 0; t[2] = +(t[2] + p).toFixed(4); t[3] = +(t[3] + (p - (won ? 1 : 0)) ** 2).toFixed(4);
+  };
+  // Corrige solo si hay 30+ casos, exagera 5+ puntos y la diferencia no parece suerte (z >= 1.64)
+  Core.calInforme = function (cal, minN = 30) {
+    return Object.keys(cal || {}).sort().map((k) => {
+      const [n, w, sp, sb] = cal[k], dice = sp / n, acierta = w / n, exagera = dice - acierta;
+      const z = exagera / Math.sqrt(Math.max(dice * (1 - dice), 1e-6) / n);
+      return { rango: Number(k), n, dice, acierta, exagera, brier: sb / n, corrige: n >= minN && exagera >= 0.05 && z >= 1.64 };
+    });
+  };
+  Core.corregir = function (p, cal) {
+    const r = Core.calInforme(cal).find((x) => String(x.rango) === Core.calRango(p));
+    return r && r.corrige ? Math.max(0.01, p - r.exagera) : p;
+  };
+  // ---------- Dos salidas y confirmación ----------
+  // Agregado de resultados: [n, suma, suma de cuadrados, ganadas]
+  Core.agSuma = function (t, x) { t[0]++; t[1] = +(t[1] + x).toFixed(4); t[2] = +(t[2] + x * x).toFixed(6); t[3] += x > 0 ? 1 : 0; return t; };
+  Core.agT = function (t) { // cuántas veces supera la ganancia media a su margen de error
+    if (!t || t[0] < 2) return 0;
+    const m = t[1] / t[0], v = (t[2] - t[0] * m * m) / (t[0] - 1);
+    return v > 1e-9 ? m / Math.sqrt(v / t[0]) : 0;
+  };
+  Core.CONF_MIN = 30;  // operaciones para poder ser candidata
+  Core.CONF_N = 100;   // operaciones NUEVAS para confirmarla
+  Core.CONF_T = 1.28;
+  // Elige candidata con los datos viejos; solo cuentan para confirmarla compras hechas DESPUÉS de elegirla.
+  Core.confElige = function (L, now) {
+    if (L.conf) return L.conf;
+    const no = L.fallos || []; let best = null;
+    for (const id of Object.keys(L.sal || {})) for (const x of ['h', 't']) {
+      const t = L.sal[id][x];
+      if (t[0] < Core.CONF_MIN || !(t[1] > 0) || no.includes(id + '/' + x)) continue;
+      if (!best || t[1] > best.g) best = { v: id, x, g: t[1] };
+    }
+    if (best) L.conf = { v: best.v, x: best.x, at: now, t: [0, 0, 0, 0], ok: false };
+    return L.conf || null;
+  };
+  // Devuelve 'ok' al confirmarse, 'no' al descartarse, '' si sigue en prueba
+  Core.confSuma = function (L, pnl) {
+    const c = L.conf; Core.agSuma(c.t, pnl);
+    const fuera = () => { (L.fallos || (L.fallos = [])).push(c.v + '/' + c.x); L.conf = null; return 'no'; };
+    if (c.ok) return c.t[1] > 0 ? '' : fuera(); // ya confirmada: si deja de ganar, se retira
+    if (c.t[0] < Core.CONF_N) return '';
+    if (c.t[1] > 0 && Core.agT(c.t) >= Core.CONF_T) { c.ok = true; return 'ok'; }
+    return fuera();
+  };
+  Core.salidaTxt = (x, pct) => (x === 'h' ? 'mantener hasta el cierre' : 'vender en +' + (pct || 10) + '%');
   // Informe: ordena las combinaciones y mide si la ventaja es real o puede ser suerte
   Core.labReport = function (lab, minN = 30) {
     const st = (lab && lab.st) || {}, by = (lab && lab.bySym) || {};

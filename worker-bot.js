@@ -113,6 +113,14 @@
     if (!(yesAsk > 0 && noAsk > 0)) return { action: 'skip', reason: 'Sin precios en Kalshi' };
     const e = Core.edge(pYes, yesAsk, noAsk);
     const need = cfg.minEdge * ph.mult;
+    // Corrección por historial: solo puede BAJAR la probabilidad del lado elegido (nunca crea una compra nueva)
+    if (ctx.corr && cfg.corrOn !== false && e.net >= need) {
+      const p2 = Core.corregir(e.p, ctx.corr);
+      if (p2 < e.p) {
+        e.pModelo = e.p; e.net -= e.p - p2; e.p = p2;
+        if (e.net < need) return { action: 'skip', reason: 'El modelo exagera en este rango: ' + Math.round(e.pModelo * 100) + '% corregido a ' + Math.round(p2 * 100) + '%', edge: e };
+      }
+    }
     if (e.net < need) return { action: 'skip', reason: 'Ventaja ' + (e.net * 100).toFixed(1) + '% < ' + (need * 100).toFixed(1) + '%', edge: e };
     if (e.price < cfg.minPrice) return { action: 'skip', reason: 'Precio muy bajo (' + e.price.toFixed(2) + ')', edge: e };
     if (e.price > cfg.maxPrice) return { action: 'skip', reason: 'Precio muy alto (' + e.price.toFixed(2) + ')', edge: e };
@@ -243,7 +251,7 @@
     kelly: 0.2, maxContracts: 10, maxPerTrade: 5, maxExposure: 20,
     maxDailyLoss: 10, maxPositions: 3, stopLossOn: false, stopLossPct: 30, maxTradesPerDay: 20, maxLossStreak: 4, minBalance: 5,
     maxPerWindow: 3, cooldownSec: 90, startMin: 9,
-    goalOn: false, goalHour: 9, goalMinHour: 7, goalWins: 6, goalLosses: 2, accountStopPct: 50, afterReal: 'demo', realGoalDay: 0, tpOn: true, tpPct: 10,
+    goalOn: false, goalHour: 9, goalMinHour: 7, goalWins: 6, goalLosses: 2, accountStopPct: 50, afterReal: 'demo', realGoalDay: 0, tpOn: true, tpPct: 10, corrOn: true,
   };
 
   // ---------- Laboratorio de estrategias ----------
@@ -260,6 +268,61 @@
     const f = Core.fee(price, 1);
     return { pnl: (won ? 1 - price : -price) - f, cost: price + f };
   };
+  // ---------- Día de Houston ----------
+  // Los límites diarios se reinician a la medianoche de Houston (antes: 6 o 7 p. m., por usar hora UTC).
+  Core.dia = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms == null ? Date.now() : ms));
+  // ---------- ¿El modelo acierta lo que dice? ----------
+  // cal = { "60": [n, ganadas, suma de probabilidades, suma de (p - resultado)^2] } en rangos de 10 puntos.
+  Core.calRango = (p) => String(Math.min(9, Math.floor(p * 10 + 1e-9)) * 10);
+  Core.calSuma = function (cal, p, won) {
+    const t = cal[Core.calRango(p)] || (cal[Core.calRango(p)] = [0, 0, 0, 0]);
+    t[0]++; t[1] += won ? 1 : 0; t[2] = +(t[2] + p).toFixed(4); t[3] = +(t[3] + (p - (won ? 1 : 0)) ** 2).toFixed(4);
+  };
+  // Corrige solo si hay 30+ casos, exagera 5+ puntos y la diferencia no parece suerte (z >= 1.64)
+  Core.calInforme = function (cal, minN = 30) {
+    return Object.keys(cal || {}).sort().map((k) => {
+      const [n, w, sp, sb] = cal[k], dice = sp / n, acierta = w / n, exagera = dice - acierta;
+      const z = exagera / Math.sqrt(Math.max(dice * (1 - dice), 1e-6) / n);
+      return { rango: Number(k), n, dice, acierta, exagera, brier: sb / n, corrige: n >= minN && exagera >= 0.05 && z >= 1.64 };
+    });
+  };
+  Core.corregir = function (p, cal) {
+    const r = Core.calInforme(cal).find((x) => String(x.rango) === Core.calRango(p));
+    return r && r.corrige ? Math.max(0.01, p - r.exagera) : p;
+  };
+  // ---------- Dos salidas y confirmación ----------
+  // Agregado de resultados: [n, suma, suma de cuadrados, ganadas]
+  Core.agSuma = function (t, x) { t[0]++; t[1] = +(t[1] + x).toFixed(4); t[2] = +(t[2] + x * x).toFixed(6); t[3] += x > 0 ? 1 : 0; return t; };
+  Core.agT = function (t) { // cuántas veces supera la ganancia media a su margen de error
+    if (!t || t[0] < 2) return 0;
+    const m = t[1] / t[0], v = (t[2] - t[0] * m * m) / (t[0] - 1);
+    return v > 1e-9 ? m / Math.sqrt(v / t[0]) : 0;
+  };
+  Core.CONF_MIN = 30;  // operaciones para poder ser candidata
+  Core.CONF_N = 100;   // operaciones NUEVAS para confirmarla
+  Core.CONF_T = 1.28;
+  // Elige candidata con los datos viejos; solo cuentan para confirmarla compras hechas DESPUÉS de elegirla.
+  Core.confElige = function (L, now) {
+    if (L.conf) return L.conf;
+    const no = L.fallos || []; let best = null;
+    for (const id of Object.keys(L.sal || {})) for (const x of ['h', 't']) {
+      const t = L.sal[id][x];
+      if (t[0] < Core.CONF_MIN || !(t[1] > 0) || no.includes(id + '/' + x)) continue;
+      if (!best || t[1] > best.g) best = { v: id, x, g: t[1] };
+    }
+    if (best) L.conf = { v: best.v, x: best.x, at: now, t: [0, 0, 0, 0], ok: false };
+    return L.conf || null;
+  };
+  // Devuelve 'ok' al confirmarse, 'no' al descartarse, '' si sigue en prueba
+  Core.confSuma = function (L, pnl) {
+    const c = L.conf; Core.agSuma(c.t, pnl);
+    const fuera = () => { (L.fallos || (L.fallos = [])).push(c.v + '/' + c.x); L.conf = null; return 'no'; };
+    if (c.ok) return c.t[1] > 0 ? '' : fuera(); // ya confirmada: si deja de ganar, se retira
+    if (c.t[0] < Core.CONF_N) return '';
+    if (c.t[1] > 0 && Core.agT(c.t) >= Core.CONF_T) { c.ok = true; return 'ok'; }
+    return fuera();
+  };
+  Core.salidaTxt = (x, pct) => (x === 'h' ? 'mantener hasta el cierre' : 'vender en +' + (pct || 10) + '%');
   // Informe: ordena las combinaciones y mide si la ventaja es real o puede ser suerte
   Core.labReport = function (lab, minN = 30) {
     const st = (lab && lab.st) || {}, by = (lab && lab.bySym) || {};
@@ -287,10 +350,10 @@
 //   ALLOW_REAL = "si" solo si aceptas que el bot de la nube use dinero real.
 const Core = globalThis.Core;
 const BASE = { demo: 'https://external-api.demo.kalshi.co', real: 'https://api.elections.kalshi.com' };
-const VERSION = 'nube-7';
+const VERSION = 'nube-8';
 const MAX_VELA_MS = 120000; // no compra con un precio de más de 2 minutos
 const money = (x) => (x < 0 ? '-$' : '$') + Math.abs(x).toFixed(2);
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => Core.dia(); // día de Houston
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'content-type,x-token', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' };
 const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: Object.assign({ 'content-type': 'application/json' }, cors) });
 
@@ -348,7 +411,11 @@ function makeBot(env, B) {
     const k = x >= 0 ? 'dayWon' : 'dayLost', n = x >= 0 ? 'nWon' : 'nLost';
     D[k][m] = (D[k][m] || 0) + Math.abs(x); D[n][m] = (D[n][m] || 0) + 1;
   }
-  function rollDay() { if (D.day !== today()) { D.day = today(); D.dayStart = Date.now(); D.dayPnl = {}; D.dayWon = {}; D.dayLost = {}; D.nWon = {}; D.nLost = {}; D.tradesToday = {}; D.lossStreak = {}; D.windows = {}; } }
+  function rollDay() {
+    // Al actualizar desde nube-7 el día guardado está en UTC: se convierte sin borrar los límites ya usados
+    if (!D.diaHouston) { if (D.day === new Date().toISOString().slice(0, 10)) D.day = today(); D.diaHouston = true; }
+    if (D.day !== today()) { D.day = today(); D.dayStart = Date.now(); D.dayPnl = {}; D.dayWon = {}; D.dayLost = {}; D.nWon = {}; D.nLost = {}; D.tradesToday = {}; D.lossStreak = {}; D.windows = {}; }
+  }
 
   // Si una ORDEN falla sin respuesta clara (corte, 5xx, respuesta rota, id repetido), el error lleva duda=true:
   // Kalshi pudo haberla ejecutado. Un rechazo claro (otros 4xx) no lleva duda.
@@ -437,7 +504,7 @@ function makeBot(env, B) {
     throw new Error('Sin precio de ' + a.sym + ' (' + fails.join(' · ') + ')');
   }
   function finish(p, pnl, why) {
-    D.history.unshift({ at: p.at || (p.closeMs - 900000), end: Date.now(), sym: p.sym, side: p.side, n: p.n, price: p.price, inv: +(p.n * p.price + feeIn(p)).toFixed(2), pnl: +pnl.toFixed(2), why, mode: p.mode, ticker: p.ticker });
+    D.history.unshift({ at: p.at || (p.closeMs - 900000), end: Date.now(), sym: p.sym, side: p.side, n: p.n, price: p.price, inv: +(p.n * p.price + feeIn(p)).toFixed(2), pnl: +pnl.toFixed(2), why, mode: p.mode, ticker: p.ticker, prob: p.prob, probModelo: p.probModelo });
     if (D.history.length > 1000) D.history.length = 1000;
     p.done = true; p.pnl = pnl; addPnl(pnl); D.lossStreak[p.mode] = pnl < 0 ? cnt('lossStreak', p.mode) + 1 : 0;
     if (p.mode === 'sim') D.simBalance += pnl;
@@ -508,7 +575,7 @@ function makeBot(env, B) {
         if (!v && Date.now() < x.closeMs + 60000) continue; // no aparece: espera a que cierre el mercado para descartarla
         D.dudas = D.dudas.filter((q) => q.coid !== x.coid); visto(x.coid);
         if (!v || !(v.n > 0)) { log('✅ Duda resuelta: ' + que + (v ? ' no se llenó.' : ' nunca llegó a Kalshi.'), 'info'); continue; }
-        D.positions.push({ sym: x.sym, ticker: x.ticker, side: x.side, price: v.price, n: v.n, fee: v.fee, strike: x.strike, closeMs: x.closeMs, mode: x.mode, done: false, at: x.at, orderId: v.id });
+        D.positions.push({ sym: x.sym, ticker: x.ticker, side: x.side, price: v.price, n: v.n, fee: v.fee, strike: x.strike, closeMs: x.closeMs, mode: x.mode, done: false, at: x.at, orderId: v.id, prob: x.prob, probModelo: x.probModelo });
         D.tradesToday[x.mode] = cnt('tradesToday', x.mode) + 1;
         log('✅ Duda resuelta: ' + que + ' SÍ se hizo: ' + x.side.toUpperCase() + ' ×' + v.n + ' a $' + v.price.toFixed(2) + '. Ya quedó anotada.', 'buy');
       } catch (e) { D.lastErr = 'orden en duda: ' + e.message; }
@@ -603,10 +670,10 @@ function makeBot(env, B) {
   }
   async function place(a, m, d, strike, closeMs) {
     const w0 = winOf(m.ticker); D.windows[m.ticker] = { n: w0.n + 1, last: Date.now() };
-    const pos = { sym: a.sym, ticker: m.ticker, side: d.side, price: d.price, n: d.contracts, strike, closeMs, mode: mode(), done: false, at: Date.now() };
+    const pos = { sym: a.sym, ticker: m.ticker, side: d.side, price: d.price, n: d.contracts, strike, closeMs, mode: mode(), done: false, at: Date.now(), prob: +d.edge.p.toFixed(3), probModelo: +(d.edge.pModelo || d.edge.p).toFixed(3) };
     if (mode() !== 'sim') {
       const body = orderV2(m.ticker, 'buy', d.side, d.contracts, d.price);
-      const x = { tipo: 'compra', coid: body.client_order_id, sym: a.sym, ticker: m.ticker, side: d.side, n: d.contracts, limite: d.price, strike, closeMs, mode: pos.mode, at: pos.at };
+      const x = { tipo: 'compra', coid: body.client_order_id, sym: a.sym, ticker: m.ticker, side: d.side, n: d.contracts, limite: d.price, strike, closeMs, mode: pos.mode, at: pos.at, prob: pos.prob, probModelo: pos.probModelo };
       if (!(await anotar(x))) { log('No compré ' + a.sym + ': no pude anotar la orden antes de enviarla.', 'warn'); return; }
       let v = null;
       try { v = leerOrden(await kreq('POST', ORDERS_V2, body, true), d.side, d.price, true); }
@@ -630,6 +697,25 @@ function makeBot(env, B) {
     if (!D.labs) D.labs = {};
     const k = pubEnv(); return D.labs[k] || (D.labs[k] = { since: Date.now(), pend: [], st: {}, bySym: {} });
   }
+  // Sigue cada compra virtual con las DOS salidas a la vez, sobre las mismas operaciones:
+  //   h = mantener hasta el cierre   t = vender al llegar a tu toma de ganancia
+  // Si tienes stop-loss encendido, se aplica en las dos.
+  const salidaKey = () => (Number(S.cfg.tpPct) || 10) + '|' + (S.cfg.stopLossOn ? S.cfg.stopLossPct : 0);
+  function labSalidas(m, closeMs) {
+    if (S.lab === false) return;
+    const L = labOf(), k = salidaKey();
+    if (L.salK !== k) { // cambió el % de salida: los resultados anteriores ya no son comparables
+      L.salK = k; L.sal = {}; L.conf = null; L.fallos = []; L.pend.forEach((p) => { delete p.e; });
+    }
+    if (Date.now() >= closeMs - 20000) return;
+    for (const p of L.pend) {
+      if (p.tk !== m.ticker || !p.e) continue;
+      const bid = px(m, (p.s === 'yes' ? 'yes' : 'no') + '_bid'); if (!(bid > 0)) continue;
+      const sale = +Core.pnlExit(p.p, bid, 1).toFixed(4), stop = S.cfg.stopLossOn && Core.stopHit(p.p, bid, S.cfg.stopLossPct);
+      if (p.xt == null && (stop || Core.tpHit(p.p, bid, 1, Number(S.cfg.tpPct) || 10))) p.xt = sale;
+      if (p.xh == null && stop) p.xh = sale;
+    }
+  }
   function labObserve(a, m, closeMs, ctx) {
     if (S.lab === false) return;
     const L = labOf(), have = new Set(L.pend.filter((p) => p.tk === m.ticker).map((p) => p.v));
@@ -637,7 +723,9 @@ function makeBot(env, B) {
       if (have.has(v.id)) continue; // cada estrategia entra 1 vez por ventana
       const cfg = Object.assign({}, S.cfg, { startMin: v.startMin, minEdge: v.minEdge, maxPrice: v.maxPrice });
       const d = Core.decide(Object.assign({}, ctx, { state: LAB_STATE, balance: 1000 }), cfg);
-      if (d.action === 'buy') L.pend.push({ tk: m.ticker, sym: a.sym, v: v.id, s: d.side, p: d.price, c: closeMs, at: Date.now() });
+      if (d.action === 'buy') L.pend.push({ tk: m.ticker, sym: a.sym, v: v.id, s: d.side, p: d.price, c: closeMs, at: Date.now(), e: 1 });
+      // una sola medición por mercado para saber si el modelo acierta lo que dice
+      if (d.action === 'buy' && !(L.calP || (L.calP = [])).some((q) => q.tk === m.ticker)) L.calP.push({ tk: m.ticker, s: d.side, q: +d.edge.p.toFixed(4), c: closeMs });
     }
   }
   // ---------- Prueba de filtros SOLO EN PAPEL ----------
@@ -680,21 +768,36 @@ function makeBot(env, B) {
     if (n >= 30 && Math.floor(n / 30) > (F.avisos || 0)) { F.avisos = Math.floor(n / 30); log('🧪 ' + filtTexto(F), 'info'); }
   }
   async function labSettle() {
-    const L = D.labs && D.labs[pubEnv()]; if (!L || !L.pend.length) return;
+    const L = D.labs && D.labs[pubEnv()]; if (!L) return;
     const now = Date.now();
+    if (L.calP) L.calP = L.calP.filter((q) => now - q.c < 3 * 3600e3);
+    if (!L.pend.length) return;
     const due = [...new Set(L.pend.filter((p) => now > p.c + 20000).map((p) => p.tk))].slice(0, 8); // máx. 8 consultas por minuto
     for (const tk of due) {
       let res = null;
       try { const j = await pub('/trade-api/v2/markets/' + tk); res = j.market && j.market.result; } catch (e) { continue; }
       if (res !== 'yes' && res !== 'no') { L.pend = L.pend.filter((p) => !(p.tk === tk && now - p.c > 3 * 3600e3)); continue; }
+      if (L.calP) L.calP = L.calP.filter((q) => { if (q.tk !== tk) return true; Core.calSuma(L.cal || (L.cal = {}), q.q, q.s === res); return false; });
       L.pend = L.pend.filter((p) => {
         if (p.tk !== tk) return true;
+        if (p.e) {
+          const cierre = Core.labPnl(p.p, p.s === res).pnl, y = { h: p.xh != null ? p.xh : cierre, t: p.xt != null ? p.xt : cierre };
+          const u = (L.sal || (L.sal = {}))[p.v] || (L.sal[p.v] = { h: [0, 0, 0, 0], t: [0, 0, 0, 0] });
+          Core.agSuma(u.h, y.h); Core.agSuma(u.t, y.t);
+          const c = L.conf;
+          if (c && c.v === p.v && p.at > c.at) {
+            const fin = Core.confSuma(L, y[c.x]), v = Core.labVariant(c.v), nom = 'min ' + v.startMin + ' · ≥' + Math.round(v.minEdge * 100) + '% · ≤' + Math.round(v.maxPrice * 100) + '¢ · ' + Core.salidaTxt(c.x, S.cfg.tpPct);
+            if (fin === 'ok') log('🧪 CONFIRMADA con ' + Core.CONF_N + ' operaciones nuevas: ' + nom + ' (' + money(c.t[1]) + ' por contrato).', 'info');
+            if (fin === 'no') log('🧪 Descartada: ' + nom + ' no mantuvo la ganancia en operaciones nuevas. Busco otra.', 'warn');
+          }
+        }
         const won = p.s === res, r = Core.labPnl(p.p, won);
         const t = L.st[p.v] || (L.st[p.v] = [0, 0, 0, 0]); t[0]++; t[1] += won ? 1 : 0; t[2] = +(t[2] + r.pnl).toFixed(4); t[3] = +(t[3] + r.cost).toFixed(4);
         const bs = L.bySym[p.v] || (L.bySym[p.v] = {}), u = bs[p.sym] || (bs[p.sym] = [0, 0, 0]); u[0]++; u[1] += won ? 1 : 0; u[2] = +(u[2] + r.pnl).toFixed(4);
         return false;
       });
     }
+    Core.confElige(L, now);
   }
   async function evalAsset(a, balance) {
     const { closes, t, src } = await getCloses(a);
@@ -712,11 +815,12 @@ function makeBot(env, B) {
       f = Core.features(rb.closes); out.spot = f.last;
     }
     const pr = Core.probYes(f, strike, minLeft);
+    try { labSalidas(m, closeMs); } catch (e) { D.lastErr = 'salidas: ' + e.message; }
     try { labObserve(a, m, closeMs, { pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft }); } catch (e) { D.lastErr = 'lab: ' + e.message; }
     try { filtObserve(a, m, closeMs, { pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft }, f.mom3); } catch (e) { D.lastErr = 'filtros: ' + e.message; }
     const open = D.positions.filter((p) => !p.done && p.mode === mode());
     const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: cnt('tradesToday'), lossStreak: cnt('lossStreak'), windowBlock: winBlock(m.ticker) };
-    const d = Core.decide({ pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft, state, balance }, S.cfg);
+    const d = Core.decide({ pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft, state, balance, corr: labOf().cal }, S.cfg);
     Object.assign(out, { strike, secsLeft: Math.round(secsLeft), pYes: +pr.p.toFixed(3), yesAsk, noAsk, dec: d.action === 'buy' ? 'COMPRAR ' + d.side.toUpperCase() + ' ×' + d.contracts : d.reason });
     if (d.action === 'buy' && hayDuda()) { out.dec = 'Espero: hay una orden en duda con Kalshi'; return out; }
     if (S.run && S.assets[a.sym] && d.action === 'buy' && !(mode() === 'real' && D.realEnd)) await place(a, m, d, strike, closeMs);
@@ -820,7 +924,9 @@ async function authed(req, env) {
 }
 function summary(env, B) {
   const S = B.settings, D = B.state, m = S.mode === 'real' && env.ALLOW_REAL !== 'si' ? 'sim' : S.mode;
+  const envL = m === 'demo' ? 'demo' : 'real', labL = D.labs && D.labs[envL];
   return {
+    corr: (labL && labL.cal) || {}, corrEnv: envL,
     version: VERSION, run: S.run, mode: m, assets: S.assets, cfg: S.cfg, allowReal: env.ALLOW_REAL === 'si',
     hasKeys: { demo: !!(env.KALSHI_KEY_ID_DEMO && env.KALSHI_PRIVATE_KEY_DEMO), real: !!(env.KALSHI_KEY_ID_REAL && env.KALSHI_PRIVATE_KEY_REAL) },
     lastRun: D.lastRun, lastErr: D.lastErr, balance: m === 'sim' ? D.simBalance : D.balance,
@@ -845,11 +951,14 @@ const GUIA = `CÓMO FUNCIONA KALSHI BOT 15m
 - Cuentas: Simulado (precios reales de Kalshi, dinero ficticio), Demo (cuenta de prueba de Kalshi, precios poco realistas) y Real (solo si ALLOW_REAL=si en Cloudflare).
 - Hay dos bots: el del celular (solo con la app abierta) y el de la nube (Cloudflare, cada minuto, 24/7). No deben operar la misma cuenta a la vez.
 - Laboratorio: la nube prueba 27 estrategias virtuales a la vez (inicio en minuto 5/7/9 × ventaja 2/4/6% × precio máximo 60/75/85¢), 1 contrato cada una, calificadas con el resultado oficial. "Necesita" = % de aciertos para no perder (costo promedio). Con menos de 30 operaciones no hay conclusión.
+- Dos salidas: cada prueba mide a la vez mantener hasta el cierre y vender en la toma de ganancia. "Aplicar la confirmada" solo se activa cuando una estrategia gana también en 100 operaciones nuevas, posteriores a elegirla.
+- Corrección del modelo: el bot anota la probabilidad de cada señal. Si en un rango exagera (30+ casos), baja esa probabilidad; nunca la sube. Se apaga en Ajustes.
+- El día y sus límites se reinician a la medianoche de Houston.
 - Prueba de filtros en papel: compara tu estrategia contra dos filtros (impulso de 3 min a favor; pausa si un lado acapara 8 de las últimas 10 señales). No afecta ninguna compra.
 - El bot no compra si el último precio tiene más de 120 s. Una venta solo se da por hecha si Kalshi la confirma; si no se llena, reintenta cada minuto.
 - Si se corta la conexión al comprar o vender, la orden queda "en duda": el bot le pregunta a Kalshi si se hizo y no compra nada más en esa cuenta hasta aclararlo.
 - Modo meta por hora (opcional): tamaño fijo por precio para que el plan de 6 ganadas y 2 perdidas por hora deje la meta ($9/h, mínimo $7/h). Nunca aumenta el tamaño después de perder y siempre respeta los límites. Resumen cada 15 min en el registro. Freno de cuenta: si el saldo cae X% desde que se encendió, vende lo abierto y se apaga.
-- Dónde se cambia cada cosa: Ajustes → Estrategia / Límites de riesgo; selector "Ventaja mínima" arriba; tarjeta ☁️ Nube → "Enviar mis ajustes" para pasarlos a la nube; Historial → 🧪 Laboratorio → "Aplicar la mejor".`;
+- Dónde se cambia cada cosa: Ajustes → Estrategia / Límites de riesgo; selector "Ventaja mínima" arriba; tarjeta ☁️ Nube → "Enviar mis ajustes" para pasarlos a la nube; Historial → 🧪 Laboratorio → "Aplicar la confirmada".`;
 function chatContext(env, B, local) {
   const s = summary(env, B), envLab = s.mode === 'demo' ? 'demo' : 'real';
   const L = B.state.labs && B.state.labs[envLab];
@@ -873,6 +982,8 @@ function chatContext(env, B, local) {
   lines.push('REGISTRO RECIENTE DE LA NUBE:'); s.log.slice(0, 15).forEach((l) => lines.push('- ' + hora(l.t) + ' ' + l.m));
   lines.push('LABORATORIO (' + envLab + '): ' + rep.total + ' pruebas calificadas, ' + rep.pending + ' esperando resultado.' + (rep.best ? ' Mejor con datos suficientes: inicio min ' + rep.best.startMin + ', ventaja ≥' + Math.round(rep.best.minEdge * 100) + '%, precio ≤' + Math.round(rep.best.maxPrice * 100) + '¢.' : ' Aún no hay estrategia con 30+ operaciones.'));
   rep.rows.slice(0, 8).forEach((r) => r.n && lines.push('- min ' + r.startMin + ' · ≥' + Math.round(r.minEdge * 100) + '% · ≤' + Math.round(r.maxPrice * 100) + '¢: ' + r.n + ' ops, aciertos ' + Math.round(r.wr * 100) + '% (necesita ' + Math.round(r.need * 100) + '%), resultado ' + money(r.pnl) + ', z=' + r.z.toFixed(2) + ', por activo ' + Object.entries(r.sym).map(([k, u]) => k + ' ' + u[1] + '/' + u[0] + ' ' + money(u[2])).join(', ')));
+  if (L && L.conf) { const v = Core.labVariant(L.conf.v); lines.push('CANDIDATA: min ' + v.startMin + ', ventaja ≥' + Math.round(v.minEdge * 100) + '%, precio ≤' + Math.round(v.maxPrice * 100) + '¢, ' + Core.salidaTxt(L.conf.x, c.tpPct) + ': ' + (L.conf.ok ? 'CONFIRMADA' : 'sin confirmar') + ', ' + L.conf.t[0] + ' de ' + Core.CONF_N + ' operaciones nuevas, ' + money(L.conf.t[1]) + '.'); }
+  const cal = Core.calInforme(L && L.cal); if (cal.length) lines.push('¿EL MODELO ACIERTA LO QUE DICE?: ' + cal.map((r) => 'dice ' + Math.round(r.dice * 100) + '%, acierta ' + Math.round(r.acierta * 100) + '% (' + r.n + ' casos' + (r.corrige ? ', corregido' : '') + ')').join('; ') + '.');
   lines.splice(4, 0, filtTexto(L && L.filt));
   if (local && typeof local === 'object') {
     lines.push('BOT DEL CELULAR: cuenta ' + local.mode + ', ' + (local.running ? 'INICIADO' : 'en pausa') + '.');
@@ -944,7 +1055,7 @@ export default {
     }
     if (u.pathname === '/lab') { // laboratorio de la fuente de precios actual
       const env_ = makeBot(env, B).labEnv(), L = (B.state.labs && B.state.labs[env_]) || { since: null, pend: [], st: {}, bySym: {} };
-      return json({ env: env_, on: B.settings.lab !== false, since: L.since, pend: L.pend.length, st: L.st, bySym: L.bySym, filt: L.filt ? { since: L.filt.since, pend: L.filt.pend.length, st: L.filt.st } : null });
+      return json({ env: env_, on: B.settings.lab !== false, since: L.since, pend: L.pend.length, st: L.st, bySym: L.bySym, sal: L.sal || {}, conf: L.conf || null, fallos: L.fallos || [], cal: L.cal || {}, tpPct: B.settings.cfg.tpPct, filt: L.filt ? { since: L.filt.since, pend: L.filt.pend.length, st: L.filt.st } : null });
     }
     if (u.pathname === '/lab-reset' && req.method === 'POST') {
       const env_ = makeBot(env, B).labEnv(); if (B.state.labs) delete B.state.labs[env_];

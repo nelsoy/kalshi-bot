@@ -29,7 +29,7 @@
   const flashOf = (sym) => { const e = D.flash && D.flash[fkey(sym)]; return e && Date.now() - e.at < FLASH_MS ? e : null; };
   const hace = (t) => { const s = Math.round((Date.now() - t) / 1000); return s < 60 ? s + ' s' : Math.floor(s / 60) + ' min'; };
   let view = 'BTC', running = false, busy = false, keyObj = {}, lastErr = {}, wake = null, view_ = {};
-  const today = () => new Date().toISOString().slice(0, 10);
+  const today = () => Core.dia(); // día de Houston
   const save = () => store.set('kbot.data', D);
   const pnlToday = () => D.dayPnl[S.mode] || 0;
   const cnt = (k, m) => D[k][m || S.mode] || 0;
@@ -58,7 +58,11 @@
     else if (kind === 'win') { beep(784, 150); beep(988, 150, 0.2); beep(1175, 250, 0.4); try { if (S.vib && navigator.vibrate) navigator.vibrate([100, 60, 100, 60, 200]); } catch (e) {} }
     else { beep(300, 450); beep(220, 500, 0.5); try { if (S.vib && navigator.vibrate) navigator.vibrate([400, 100, 400]); } catch (e) {} }
   }
-  function rollDay() { if (D.day !== today()) { D.day = today(); D.dayPnl = {}; D.dayWon = {}; D.dayLost = {}; D.nWon = {}; D.nLost = {}; D.tradesToday = {}; D.lossStreak = {}; D.windows = {}; save(); } }
+  function rollDay() {
+    // El día guardado antes estaba en UTC: se convierte sin borrar los límites ya usados
+    if (!D.diaHouston) { if (D.day === new Date().toISOString().slice(0, 10)) D.day = today(); D.diaHouston = true; save(); }
+    if (D.day !== today()) { D.day = today(); D.dayPnl = {}; D.dayWon = {}; D.dayLost = {}; D.nWon = {}; D.nLost = {}; D.tradesToday = {}; D.lossStreak = {}; D.windows = {}; save(); }
+  }
 
   // ---------- Kalshi ----------
   const envOf = () => (S.mode === 'real' ? 'real' : 'demo');
@@ -162,7 +166,7 @@
   // ---------- Resolución y stop-loss ----------
   function finish(p, pnl, why) {
     if (!Array.isArray(D.history)) D.history = [];
-    D.history.unshift({ at: p.at || (p.closeMs - 900000), end: Date.now(), sym: p.sym, side: p.side, n: p.n, price: p.price, inv: +(p.n * p.price + Core.fee(p.price, p.n)).toFixed(2), pnl: +pnl.toFixed(2), why, mode: p.mode, ticker: p.ticker });
+    D.history.unshift({ at: p.at || (p.closeMs - 900000), end: Date.now(), sym: p.sym, side: p.side, n: p.n, price: p.price, inv: +(p.n * p.price + Core.fee(p.price, p.n)).toFixed(2), pnl: +pnl.toFixed(2), why, mode: p.mode, ticker: p.ticker, prob: p.prob, probModelo: p.probModelo });
     if (D.history.length > 1000) D.history.length = 1000;
     p.done = true; p.pnl = pnl; addPnl(pnl); D.lossStreak[p.mode] = pnl < 0 ? cnt('lossStreak', p.mode) + 1 : 0;
     if (p.mode === 'sim') D.simBalance += pnl;
@@ -246,7 +250,9 @@
     const pr = Core.probYes(f, strike, minLeft); out.pm = pr.p;
     const open = D.positions.filter((p) => !p.done && p.mode === S.mode);
     const state = { dayPnl: pnlToday(), exposure: open.reduce((s, p) => s + p.n * p.price, 0), openPositions: open.length, tradesToday: cnt('tradesToday'), lossStreak: cnt('lossStreak'), windowBlock: winBlock(m.ticker) };
-    const d = Core.decide({ pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft, state, balance }, S.cfg);
+    // la corrección se aprende en la nube; aquí se usa si viene de la misma fuente de precios
+    const corr = cloudState && cloudState.corrEnv === (S.mode === 'demo' ? 'demo' : 'real') ? cloudState.corr : null;
+    const d = Core.decide({ pYes: pr.p, confidence: pr.confidence, yesAsk, noAsk, elapsedMin: elapsed, secsLeft, state, balance, corr }, S.cfg);
     const e = d.edge || Core.edge(pr.p, yesAsk, noAsk); out.edge = e;
     out.dec = d.action === 'buy' ? 'COMPRAR ' + d.side.toUpperCase() + ' x' + d.contracts : d.reason;
     if (running && S.assets[a.sym] && d.action === 'buy' && !(S.mode === 'real' && realEnd)) await place(a, m, d, strike, closeMs);
@@ -302,7 +308,7 @@
   }
   async function place(a, m, d, strike, closeMs) {
     const w0 = winOf(m.ticker); D.windows[m.ticker] = { n: w0.n + 1, last: Date.now() };
-    const pos = { sym: a.sym, ticker: m.ticker, side: d.side, price: d.price, n: d.contracts, strike, closeMs, mode: S.mode, done: false, at: Date.now() };
+    const pos = { sym: a.sym, ticker: m.ticker, side: d.side, price: d.price, n: d.contracts, strike, closeMs, mode: S.mode, done: false, at: Date.now(), prob: +d.edge.p.toFixed(3), probModelo: +(d.edge.pModelo || d.edge.p).toFixed(3) };
     try {
       if (S.mode !== 'sim') {
         const body = orderV2(m.ticker, 'buy', d.side, d.contracts, d.price);
@@ -478,7 +484,7 @@
     $('s_sound').value = S.sound ? '1' : '0'; $('s_vib').value = S.vib ? '1' : '0'; $('proxy').value = S.proxy; $('edgeTop').value = String(Math.round(S.cfg.minEdge * 100));
     ['demo', 'real'].forEach((env) => { $('kid_' + env).value = keyOf(env).id; $('pem_' + env).value = keyOf(env).pem; $('st_' + env).textContent = hasKey(env) ? 'Llave guardada. Toca Probar conexión.' : 'Sin llave.'; });
     const c = S.cfg; CFG.forEach(([k, m]) => { const el = $('c_' + k); if (el) el.value = Math.round(c[k] * m * 1000) / 1000; });
-    $('c_minEdge').value = Math.round(c.minEdge * 1000) / 10; $('c_stopLossOn').value = c.stopLossOn ? '1' : '0'; $('c_tpOn').value = c.tpOn ? '1' : '0'; $('c_goalOn').value = c.goalOn ? '1' : '0'; $('c_afterReal').value = c.afterReal || 'demo';
+    $('c_minEdge').value = Math.round(c.minEdge * 1000) / 10; $('c_stopLossOn').value = c.stopLossOn ? '1' : '0'; $('c_tpOn').value = c.tpOn ? '1' : '0'; $('c_corrOn').value = c.corrOn !== false ? '1' : '0'; $('c_goalOn').value = c.goalOn ? '1' : '0'; $('c_afterReal').value = c.afterReal || 'demo';
     $('howto').open = !hasKey('demo') && !hasKey('real');
     $('h_mode').value = S.mode; $('cloudUrl').value = cloudCfg().url; $('cloudTok').value = cloudCfg().token;
   }
@@ -489,7 +495,7 @@
     const c = Object.assign({}, S.cfg);
     CFG.forEach(([k, m]) => { const el = $('c_' + k); if (!el) return; const x = Number(el.value); if (el.value !== '' && isFinite(x)) c[k] = x / m; });
     const me = Number($('c_minEdge').value); if (isFinite(me) && me > 0) c.minEdge = me / 100;
-    c.stopLossOn = $('c_stopLossOn').value === '1'; c.tpOn = $('c_tpOn').value === '1'; c.goalOn = $('c_goalOn').value === '1'; c.afterReal = $('c_afterReal').value; c.maxExposure = Math.min(c.maxExposure, 100); c.maxPerWindow = Math.max(1, Math.round(c.maxPerWindow));
+    c.stopLossOn = $('c_stopLossOn').value === '1'; c.tpOn = $('c_tpOn').value === '1'; c.corrOn = $('c_corrOn').value === '1'; c.goalOn = $('c_goalOn').value === '1'; c.afterReal = $('c_afterReal').value; c.maxExposure = Math.min(c.maxExposure, 100); c.maxPerWindow = Math.max(1, Math.round(c.maxPerWindow));
     if (c.minPrice >= c.maxPrice) { log('El precio mínimo debe ser menor que el máximo. No guardé.', 'bad'); return; }
     S.cfg = c; saveS(); loadForm(); show(0);
     log('Ajustes guardados. Hasta ' + c.maxPerWindow + ' compra(s) por ventana, espera ' + c.cooldownSec + ' s. Toma de ganancia: ' + (c.tpOn ? c.tpPct + '%' : 'apagada') + '. Stop-loss: ' + (c.stopLossOn ? c.stopLossPct + '%' : 'apagado'));
@@ -532,7 +538,7 @@
     const adv = $('labAdv');
     if (!cloudCfg().url || !cloudCfg().token) { adv.textContent = 'Conecta el bot de la nube en Ajustes para usar el laboratorio.'; return; }
     adv.textContent = 'Leyendo el laboratorio…';
-    try { const L = await cloud('/lab'); labRep = Core.labReport(L, 30); labRep.env = L.env; labRep.on = L.on; paintLab(); }
+    try { const L = await cloud('/lab'); labRep = Core.labReport(L, 30); labRep.env = L.env; labRep.L = L; labRep.on = L.on; paintLab(); }
     catch (e) { adv.textContent = 'No pude leer el laboratorio: ' + e.message + ' (¿actualizaste el Worker?)'; }
   }
   function paintLab() {
@@ -547,17 +553,26 @@
       items.push('🔎 Todavía estoy recolectando datos. Necesito al menos ' + R.minN + ' operaciones de una misma estrategia para opinar' + (top && top.n ? ' (la que más lleva tiene ' + top.n + ').' : '.'));
       items.push('Déjalo correr: con varios activos marcados, en 1 o 2 días suele haber suficientes datos.');
     } else {
-      const lvl = b.n >= 100 && b.z >= 2 ? ['l2', 'confianza alta'] : b.n >= 60 && b.z >= 1 ? ['l1', 'confianza media'] : ['l0', 'confianza baja'];
-      items.push('🏆 <b>Mejor estrategia hasta ahora:</b> empezar en el minuto ' + b.startMin + ', pedir ventaja de ' + Math.round(b.minEdge * 100) + '% o más y pagar hasta ' + Math.round(b.maxPrice * 100) + '¢. <span class="lvl ' + lvl[0] + '">' + lvl[1] + '</span>');
+      const lvl = ['l0', 'falta confirmar'];
+      items.push('🏆 <b>Primera del ranking (hasta el cierre):</b> empezar en el minuto ' + b.startMin + ', pedir ventaja de ' + Math.round(b.minEdge * 100) + '% o más y pagar hasta ' + Math.round(b.maxPrice * 100) + '¢. <span class="lvl ' + lvl[0] + '">' + lvl[1] + '</span>');
       items.push('Acertó ' + b.w + ' de ' + b.n + ' (' + pc(b.wr) + '). Para no perder necesita ' + pc(b.need) + '. Resultado: ' + money(b.pnl) + ' por contrato en total, ' + money(b.avg) + ' por operación, rendimiento ' + pc(b.roi) + '.');
       if (b.pnl <= 0) items.push('⚠️ Ninguna estrategia con datos suficientes está ganando. Mi recomendación: <b>no pasar a dinero real</b> todavía.');
-      else if (b.z < 1) items.push('⚠️ Gana, pero con estos datos puede ser suerte. Sigue probando antes de usar dinero real.');
-      else if (b.z < 2) items.push('📈 Prometedora. Cuando llegue a 100 operaciones y se mantenga, se puede pensar en dinero real con montos mínimos.');
-      else items.push('✅ La ventaja se ve estadísticamente sólida. Si pasas a dinero real, empieza con el mínimo y compara contra este registro.');
+      else items.push('⚠️ Ser la primera de 27 puede ser suerte. Lo que cuenta es la confirmación de abajo.');
       const syms = Object.entries(b.sym).map(([s, v]) => ({ s, n: v[0], w: v[1], pnl: v[2] })).sort((x, y) => y.pnl - x.pnl);
       const bad = syms.filter((x) => x.n >= 10 && x.pnl < 0).map((x) => x.s);
       if (bad.length) items.push('🚫 Con esta estrategia pierden: <b>' + bad.join(', ') + '</b>. Te sugiero desmarcarlos.');
       $('labSyms').textContent = 'Por activo (mejor estrategia): ' + syms.map((x) => x.s + ' ' + x.w + '/' + x.n + ' ' + money(x.pnl)).join(' · ');
+    }
+    // Dos salidas, confirmación y calibración (datos nuevos desde nube-8)
+    const L = R.L || {}, pct = L.tpPct || 10, pares = Core.LAB.filter((v) => L.sal && L.sal[v.id]).map((v) => ({ v, s: L.sal[v.id] }));
+    if (!L.sal) items.push('ℹ️ Actualiza el Worker a nube-8 para comparar salidas y confirmar estrategias.');
+    else {
+      pares.sort((x, y) => Math.max(y.s.h[1], y.s.t[1]) - Math.max(x.s.h[1], x.s.t[1])).slice(0, 3).forEach((q) => items.push('⚖️ ' + vName(q.v) + ' (' + q.s.h[0] + ' ops): hasta el cierre <b>' + money(q.s.h[1]) + '</b> · vendiendo en +' + pct + '% <b>' + money(q.s.t[1]) + '</b>'));
+      const c = L.conf;
+      if (!c) items.push('🔎 Todavía no hay candidata: hace falta una con ' + Core.CONF_MIN + '+ operaciones y ganancia.');
+      else items.push((c.ok ? '✅ <b>CONFIRMADA:</b> ' : '⏳ <b>Candidata en prueba:</b> ') + vName(Core.labVariant(c.v)) + ' · ' + Core.salidaTxt(c.x, pct) + '. Operaciones nuevas: ' + c.t[0] + (c.ok ? '' : ' de ' + Core.CONF_N) + ', resultado ' + money(c.t[1]) + '.');
+      if (L.fallos && L.fallos.length) items.push('🗑️ Candidatas descartadas: ' + L.fallos.length + '. Cuantas más se prueban, más fácil es que una pase por suerte.');
+      Core.calInforme(L.cal).forEach((r) => items.push('🎯 Cuando dice ' + pc(r.dice) + ', acierta ' + pc(r.acierta) + ' (' + r.n + ' casos)' + (r.n < 30 ? ' · pocos datos' : r.corrige ? ' · <b>exagera</b>' + (S.cfg.corrOn === false ? '' : ', el bot lo corrige') : ' · sin corrección')));
     }
     adv.innerHTML = '<ul>' + items.map((t) => '<li>' + t + '</li>').join('') + '</ul>';
     R.rows.slice(0, 10).forEach((r, i) => {
@@ -565,13 +580,14 @@
       [String(i + 1), vName(r), String(r.n), r.n ? pc(r.wr) + ' / ' + pc(r.need) : '—', r.n ? money(r.pnl) : '—'].forEach((t) => { const td = document.createElement('td'); td.textContent = t; tr.appendChild(td); });
       body.appendChild(tr);
     });
-    $('labApply').disabled = !(b && b.pnl > 0);
+    $('labApply').disabled = !(L.conf && L.conf.ok);
   }
   $('labRef').onclick = labLoad;
   $('labApply').onclick = async () => {
-    const b = labRep && labRep.best; if (!b) return;
-    if (!confirm('¿Usar esta estrategia en el bot?\nEmpezar en minuto ' + b.startMin + ', ventaja ≥' + Math.round(b.minEdge * 100) + '%, precio ≤' + Math.round(b.maxPrice * 100) + '¢.\nNo cambia tu cuenta (Simulado/Demo/Real).')) return;
-    Object.assign(S.cfg, { startMin: b.startMin, minEdge: b.minEdge, maxPrice: b.maxPrice }); saveS(); loadForm();
+    const cf = labRep && labRep.L && labRep.L.conf; if (!cf || !cf.ok) return;
+    const b = Core.labVariant(cf.v), pct = labRep.L.tpPct || 10;
+    if (!confirm('¿Usar esta estrategia en el bot?\nEmpezar en minuto ' + b.startMin + ', ventaja ≥' + Math.round(b.minEdge * 100) + '%, precio ≤' + Math.round(b.maxPrice * 100) + '¢.\nSalida: ' + Core.salidaTxt(cf.x, pct) + '.\nNo cambia tu cuenta (Simulado/Demo/Real).')) return;
+    Object.assign(S.cfg, { startMin: b.startMin, minEdge: b.minEdge, maxPrice: b.maxPrice, tpOn: cf.x === 't' }); if (cf.x === 't') S.cfg.tpPct = pct; saveS(); loadForm();
     try { cloudState = await cloud('/control', { cfg: S.cfg }); log('🧪 Estrategia del laboratorio aplicada aquí y en la nube: ' + vName(b) + '.', 'ok'); }
     catch (e) { log('🧪 Estrategia aplicada en este celular. La nube no respondió: ' + e.message, 'warn'); }
   };

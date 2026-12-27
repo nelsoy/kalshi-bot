@@ -145,7 +145,7 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
   <div id="labAdv" class="labadv">Toca Actualizar.</div>
   <table class="htab" style="margin-top:6px"><thead><tr><th>#</th><th>Estrategia</th><th>Ops</th><th>Aciertos</th><th>Resultado</th></tr></thead><tbody id="labBody"></tbody></table>
   <div id="labSyms" class="note"></div>
-  <div class="grid g3" style="margin-top:6px"><button id="labRef">Actualizar</button><button id="labApply" class="go" disabled>Aplicar la mejor</button><button id="labReset">Reiniciar</button></div>
+  <div class="grid g3" style="margin-top:6px"><button id="labRef">Actualizar</button><button id="labApply" class="go" disabled>Aplicar la confirmada</button><button id="labReset">Reiniciar</button></div>
   <p class="note">Esto es un estudio con datos pasados, no una garantía. Con dinero real puede haber diferencias de precio y nada asegura que repita resultados.</p>
  </div>
  <div class="card">
@@ -239,6 +239,7 @@ input,select{padding:7px}button{padding:9px}.tabs{margin:4px 0}
    <div><label for="c_accountStopPct">Freno de cuenta (% de pérdida)</label><input id="c_accountStopPct" type="number" min="0" max="90" step="5"></div>
    <div><label for="c_tpOn">Toma de ganancia</label><select id="c_tpOn"><option value="0">Apagada</option><option value="1">Encendida</option></select></div>
    <div><label for="c_tpPct">Toma de ganancia (% neto)</label><input id="c_tpPct" type="number" min="1" step="1"></div>
+   <div><label for="c_corrOn">Corregir al modelo si exagera</label><select id="c_corrOn"><option value="1">Encendido</option><option value="0">Apagado</option></select></div>
    <div><label for="c_stopLossOn">Stop-loss</label><select id="c_stopLossOn"><option value="0">Apagado</option><option value="1">Encendido</option></select></div>
    <div><label for="c_stopLossPct">Stop-loss (% de caída)</label><input id="c_stopLossPct" type="number" step="5"></div>
    <div><label for="c_afterReal">Al terminar REAL, seguir en</label><select id="c_afterReal"><option value="demo">Demo Kalshi</option><option value="sim">Simulado</option><option value="off">Nada (se queda en real sin comprar)</option></select></div>

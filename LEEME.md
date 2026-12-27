@@ -88,3 +88,9 @@ Despliega `proxy-worker.js` en Cloudflare Workers (gratis) y pega su dirección 
 ## Nube nube-5
 - El bot de la nube (worker-bot.js) ahora también tiene: toma de ganancia (% neto), cupo libre en la ventana después de vender con ganancia, contadores separados por cuenta y el paso automático de REAL a Demo/Simulado al terminar la sesión real (incluye el freno de cuenta).
 - Para actualizarlo: copia todo worker-bot.js en el editor del Worker de Cloudflare y pulsa Deploy.
+
+## Novedades v20 / nube-8
+- **Dos salidas en el laboratorio:** cada prueba mide a la vez mantener hasta el cierre y vender en la toma de ganancia.
+- **Confirmación:** "Aplicar la confirmada" solo se activa si la candidata gana también en 100 operaciones nuevas, posteriores a elegirla.
+- **Día de Houston:** los límites diarios se reinician a medianoche de Houston, no a las 6 o 7 p. m.
+- **Probabilidad guardada:** cada operación guarda lo que dijo el modelo. Si en un rango exagera (30+ casos), el bot la baja; nunca la sube. Se apaga en Ajustes.
